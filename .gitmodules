@@ -1,0 +1,3 @@
+[submodule "external/Obs-seaice-analysis"]
+	path = external/Obs-seaice-analysis
+	url = https://github.com/willrhobbs/Obs-seaice-analysis.git

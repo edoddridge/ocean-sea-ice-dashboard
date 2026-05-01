@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.venv/
+venv/
+.env
+
+# Build/test artifacts
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# OS/editor
+.DS_Store
+.vscode/
+
+# Data and generated products
+data/era5/*
+data/oras5/*
+data/nsidc/*
+data/processed/*
+plots/maps/*
+plots/timeseries/*
+!data/era5/.gitkeep
+!data/oras5/.gitkeep
+!data/nsidc/.gitkeep
+!data/processed/.gitkeep
+!plots/maps/.gitkeep
+!plots/timeseries/.gitkeep
+
+# Logs
+*.log
+logs/

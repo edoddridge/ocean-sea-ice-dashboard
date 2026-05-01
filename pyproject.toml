@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ocean-sea-ice-dashboard"
+version = "0.1.0"
+description = "Pipeline and dashboard for ocean and Antarctic sea-ice diagnostics"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "bokeh>=3.4.0",
+  "ecmwf-datastores-client>=0.5.1",
+  "netcdf4>=1.6.5",
+  "numpy>=1.26.0",
+  "pandas>=2.2.0",
+  "panel>=1.4.0",
+  "pooch>=1.8.0",
+  "pyyaml>=6.0.1",
+  "xarray>=2024.2.0",
+]
+
+[project.optional-dependencies]
+plotting = [
+  "cartopy>=0.23.0",
+  "matplotlib>=3.8.0",
+]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.5.0",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,50 @@
+project:
+  region:
+    north_boundary_latitude: -40.0
+    plotting_domain: "Southern Ocean and Antarctica"
+  map_projection:
+    name: "south_polar_stereographic"
+
+ecmwf:
+  era5:
+    collection_id_daily: "derived-era5-single-levels-daily-statistics"
+    collection_id_monthly: "reanalysis-era5-single-levels-monthly-means"
+    variables:
+      - "mean_sea_level_pressure"
+      - "10m_u_component_of_wind"
+      - "10m_v_component_of_wind"
+      - "2m_temperature"
+    area: null  # Keep global data in archive.
+    output_format: "netcdf"
+    download_format: "unarchived"
+    years:
+      start: 1993
+      end: 2026
+  oras5:
+    collection_id_monthly: "reanalysis-oras5"
+    variables:
+      - "potential_temperature"
+      - "salinity"
+    area: null  # Keep global data in archive.
+    output_format: "netcdf"
+    download_format: "unarchived"
+    years:
+      start: 1993
+      end: 2026
+
+nsidc:
+  sea_ice_extent:
+    product: "G02202"
+    version: "6"
+    hemisphere: "south"
+    url: "https://noaadata.apps.nsidc.org/NOAA/G02202_V4/south/daily/data/S_seaice_extent_daily_v4.0.csv"
+    filename: "S_seaice_extent_daily_g02202_v6.csv"
+
+paths:
+  data_root: "data"
+  era5: "data/era5"
+  oras5: "data/oras5"
+  nsidc: "data/nsidc"
+  processed: "data/processed"
+  plots_maps: "plots/maps"
+  plots_timeseries: "plots/timeseries"
