@@ -32,13 +32,28 @@ ecmwf:
       start: 1993
       end: 2026
 
+climatology:
+  baseline_start: 1980
+  baseline_end: 2010
+
 nsidc:
-  sea_ice_extent:
+  # G02135: Sea Ice Index – precomputed daily extent/area CSV (lightweight timeseries).
+  # This is the source of the daily SIE download used for timeseries plots.
+  sea_ice_index:
+    product: "G02135"
+    version: "4"
+    hemisphere: "south"
+    url: "https://noaadata.apps.nsidc.org/NOAA/G02135/south/daily/data/S_seaice_extent_daily_v4.0.csv"
+    filename: "S_seaice_extent_daily_g02135_v4.csv"
+
+  # G02202 v6: Passive Microwave Sea Ice Concentration CDR – gridded NetCDF.
+  # Used for sea ice concentration map plots.  These are large files downloaded per-month.
+  sic_cdr:
     product: "G02202"
     version: "6"
     hemisphere: "south"
-    url: "https://noaadata.apps.nsidc.org/NOAA/G02202_V4/south/daily/data/S_seaice_extent_daily_v4.0.csv"
-    filename: "S_seaice_extent_daily_g02202_v6.csv"
+    base_url: "https://noaadata.apps.nsidc.org/NOAA/G02202/south/monthly/"
+    variable: "cdr_seaice_conc_monthly"
 
 paths:
   data_root: "data"

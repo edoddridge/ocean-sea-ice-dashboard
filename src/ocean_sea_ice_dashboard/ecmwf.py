@@ -1,11 +1,40 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from ecmwf.datastores import Client
+
+
+_ECMWF_API_RC = Path.home() / ".ecmwfapirc"
+# CDS API URL used by ecmwf-datastores-client (ERA5 / ORAS5 via Copernicus CDS)
+_CDS_URL = "https://cds.climate.copernicus.eu/api"
+
+
+def _make_client() -> Client:
+    """Instantiate ecmwf.datastores Client.
+
+    Credentials are read, in order, from:
+    1. ~/.ecmwfapirc  (JSON with 'key' and optionally 'url')
+    2. ~/.ecmwfdatastoresrc  (YAML read automatically by Client)
+    3. ECMWF_DATASTORES_URL / ECMWF_DATASTORES_KEY environment variables
+
+    The ~/.ecmwfapirc format is::
+
+        {"url": "https://cds.climate.copernicus.eu/api", "key": "<your-uid>:<your-api-key>"}
+    """
+    if _ECMWF_API_RC.exists():
+        with _ECMWF_API_RC.open() as fh:
+            rc = json.load(fh)
+        key = rc.get("key", "")
+        # ~/.ecmwfapirc may contain a legacy ECMWF API URL; always use the CDS endpoint.
+        url = _CDS_URL
+        return Client(url=url, key=key)
+    # Fall back to ~/.ecmwfdatastoresrc or environment variables.
+    return Client()
 
 
 @dataclass
@@ -87,7 +116,7 @@ def build_oras5_request(
 
 
 def retrieve_many(requests: list[ECMWFRequest]) -> list[Path]:
-    client = Client()
+    client = _make_client()
     downloaded: list[Path] = []
 
     for req in requests:

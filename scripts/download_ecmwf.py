@@ -9,6 +9,19 @@ from ocean_sea_ice_dashboard.config import ensure_directories, load_config
 from ocean_sea_ice_dashboard.ecmwf import build_requests, retrieve_many
 
 
+def _prev_month() -> date:
+    """Return the first day of the previous calendar month."""
+    today = date.today()
+    if today.month == 1:
+        return date(today.year - 1, 12, 1)
+    return date(today.year, today.month - 1, 1)
+
+
+def _prev_month_str() -> str:
+    d = _prev_month()
+    return f"{d.year:04d}{d.month:02d}"
+
+
 def _parse_yyyymm(value: str) -> date:
     if len(value) != 6 or not value.isdigit():
         raise ValueError("Use YYYYMM format")
@@ -16,11 +29,15 @@ def _parse_yyyymm(value: str) -> date:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download ERA5/ORAS5 data from ECMWF DSS")
+    prev = _prev_month_str()
+    parser = argparse.ArgumentParser(
+        description="Download ERA5/ORAS5 data from ECMWF DSS",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
     parser.add_argument("--dataset", choices=["era5", "oras5"], required=True)
     parser.add_argument("--product", choices=["daily", "monthly"], required=True)
-    parser.add_argument("--start", required=True, help="Start month in YYYYMM")
-    parser.add_argument("--end", required=True, help="End month in YYYYMM")
+    parser.add_argument("--start", default=prev, help="Start month in YYYYMM (default: previous month)")
+    parser.add_argument("--end", default=prev, help="End month in YYYYMM (default: previous month)")
     parser.add_argument("--max-requests", type=int, default=0, help="Limit monthly requests (0=all)")
     args = parser.parse_args()
 

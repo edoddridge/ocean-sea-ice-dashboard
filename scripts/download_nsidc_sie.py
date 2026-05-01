@@ -13,7 +13,7 @@ def main() -> None:
     cfg = load_config()
     ensure_directories(cfg)
 
-    nsidc_cfg = cfg["nsidc"]["sea_ice_extent"]
+    nsidc_cfg = cfg["nsidc"]["sea_ice_index"]
     paths = cfg["paths"]
 
     csv_path = download_sie_csv(

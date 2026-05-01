@@ -32,23 +32,72 @@ Repository for downloading, processing, plotting, and interactively displaying o
 
 ## Setup
 
-1. Create and activate a Python environment.
+1. Create and activate a Python environment (see **Dependencies** below).
 2. Install the package in editable mode:
 
 ```bash
 pip install -e .[plotting,dev]
 ```
 
-3. Configure ECMWF credentials for `ecmwf-datastores-client` via one of:
-   - `~/.ecmwfdatastoresrc`
-   - `ECMWF_DATASTORES_URL` and `ECMWF_DATASTORES_KEY`
+3. Configure ECMWF credentials in `~/.ecmwfapirc` (JSON format):
 
-Example `~/.ecmwfdatastoresrc`:
-
-```yaml
-url: https://cds.climate.copernicus.eu/api
-key: <your-api-key>
+```json
+{
+    "url": "https://cds.climate.copernicus.eu/api",
+    "key": "<your-UID>:<your-API-key>"
+}
 ```
+
+Your UID and API key are available at https://cds.climate.copernicus.eu/profile after logging in.
+The scripts read this file automatically; no additional credential setup is required.
+
+---
+
+## Dependencies
+
+Install into the `base` conda environment:
+
+```bash
+conda install -c conda-forge \
+    bokeh \
+    cartopy \
+    matplotlib \
+    netcdf4 \
+    numpy \
+    pandas \
+    panel \
+    pooch \
+    pyyaml \
+    xarray
+
+pip install ecmwf-datastores-client
+```
+
+Or install the package and extras in one step:
+
+```bash
+pip install -e .[plotting,dev]
+pip install ecmwf-datastores-client
+```
+
+## Plotting scripts (translated from NCL)
+
+All NCL scripts from the Obs-seaice-analysis repository have been translated to Python
+and are available in `src/ocean_sea_ice_dashboard/plotting/`:
+
+| Module | Plots | Source NCL |
+|---|---|---|
+| `sia_timeseries` | SIE anomaly timeseries, seasonal cycle, anomalies by year, anomalies by month | `NSIDC_totalSIA_tplot.ncl`, `NSIDC_SIA_cycle_tplot.ncl`, `NSIDC_totalSIA_anoms_byyear.ncl`, `SIA_anoms_tplot_bymonth.ncl` |
+| `era5_maps` | ERA5 surface heat-flux panel maps (actual / climatology / anomaly) | `ERA5_sfcflux_map.ncl`, `Reanalysis_sfcflux_map.ncl` |
+| `sic_maps` | SIC climatology maps with ice-edge contour | `NSIDC_sic_clim_map.ncl` |
+| `sst_ice` | Dual-axis SST anomaly + SIE anomaly timeseries | `SST_ice_timeseries.ncl` |
+
+The original NCL scripts are retained under `external/Obs-seaice-analysis` as reference.
+
+## Anomaly baseline period
+
+All anomaly calculations use **1980–2010** as the climatological baseline, set in
+`config/datasets.yaml` under `climatology.baseline_start/end`.
 
 ## Typical workflow
 
@@ -58,11 +107,13 @@ key: <your-api-key>
 python scripts/download_nsidc_sie.py
 ```
 
-2. Download ERA5 daily or monthly products:
+2. Download ERA5 daily or monthly products (defaults to previous month):
 
 ```bash
 python scripts/download_ecmwf.py --dataset era5 --product daily
 python scripts/download_ecmwf.py --dataset era5 --product monthly
+# Specify a custom date range:
+python scripts/download_ecmwf.py --dataset era5 --product monthly --start 202401 --end 202412
 ```
 
 3. Download ORAS5 monthly 3D temperature/salinity:
@@ -77,21 +128,23 @@ python scripts/download_ecmwf.py --dataset oras5 --product monthly
 python scripts/run_pipeline.py
 ```
 
-5. Launch dashboard:
+5. Generate diagnostic plots:
+
+```bash
+python scripts/plot_diagnostics.py          # uses previous month's year by default
+python scripts/plot_diagnostics.py --year 2024 --months 3 4 5 6 7
+```
+
+6. Launch dashboard:
 
 ```bash
 panel serve dashboard/app.py --autoreload --show
 ```
 
-## Plotting scripts from Obs-seaice-analysis
-
-This repository supports inclusion of plotting scripts from:
-
-- https://github.com/willrhobbs/Obs-seaice-analysis
-
-Use the helper in `scripts/fetch_obs_seaice_analysis.sh` to clone/update those scripts under `external/Obs-seaice-analysis`.
-
 ## Notes
 
-- ORAS5 full 3D fields can be very large. Store raw files in `data/oras5/` and consider requesting by month chunks.
-- Configure request chunking in `config/datasets.yaml`.
+- ORAS5 full 3D fields are large. Store raw files in `data/oras5/` and request by month with `--max-requests 1` initially to test credentials.
+- ERA5 downloads are chunked by month. Default behaviour downloads the previous calendar month only.
+- NSIDC G02202 v6 gridded SIC files (monthly NetCDF) should be placed in `data/nsidc/` for SIC map plots.
+- Configure anomaly baseline period in `config/datasets.yaml` under `climatology`.
+
