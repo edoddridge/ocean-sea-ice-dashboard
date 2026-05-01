@@ -13,6 +13,7 @@ from __future__ import annotations
 import calendar
 from pathlib import Path
 from typing import Sequence
+import warnings
 
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
@@ -31,12 +32,28 @@ _J_PER_DAY_TO_W = 1.0 / (3600.0 * 24.0)
 _VAR_NAMES = ["slhf", "sshf", "str", "ssr"]
 _VAR_LABELS = ["Latent heat", "Sensible heat", "Net LW", "Net SW", "Net"]
 
+_MET_VARS = ["msl", "u10", "v10", "t2m"]
+_MET_LABELS = {
+    "msl": "Mean sea level pressure",
+    "u10": "10m zonal wind",
+    "v10": "10m meridional wind",
+    "t2m": "2m temperature",
+}
 
-def _season_mean(ds: xr.Dataset, year: int, months: Sequence[int]) -> xr.Dataset:
+
+def _resolve_coord_name(ds: xr.Dataset, candidates: Sequence[str], kind: str) -> str:
+    for name in candidates:
+        if name in ds.coords:
+            return name
+    raise KeyError(f"Could not find a {kind} coordinate. Tried: {', '.join(candidates)}")
+
+
+def _season_mean(ds: xr.Dataset, time_name: str, year: int, months: Sequence[int]) -> xr.Dataset:
     """Return mean over the specified months in the given year."""
-    sel = ds.sel(time=(ds.time.dt.year == year))
-    sel = sel.sel(time=sel.time.dt.month.isin(months))
-    return sel.mean(dim="time")
+    t = ds[time_name]
+    sel = ds.sel({time_name: t.dt.year == year})
+    sel = sel.sel({time_name: sel[time_name].dt.month.isin(months)})
+    return sel.mean(dim=time_name)
 
 
 def _build_net(ds_slice: xr.Dataset) -> xr.DataArray:
@@ -84,57 +101,102 @@ def plot_era5_flux_maps(
     if output_path is None:
         output_path = f"plots/maps/ERA5_sfcflux_{season_str}_{year}_map.png"
 
-    actual_raw = _season_mean(ds, year, season_months)
+    time_name = _resolve_coord_name(ds, ["time", "valid_time"], "time")
+    lat_name = _resolve_coord_name(ds, ["latitude", "lat"], "latitude")
+    lon_name = _resolve_coord_name(ds, ["longitude", "lon"], "longitude")
+
+    has_flux = all(v in ds.data_vars for v in _VAR_NAMES)
+    has_met = all(v in ds.data_vars for v in _MET_VARS)
+    if not has_flux and not has_met:
+        raise ValueError(
+            "ERA5 dataset does not contain expected variables. "
+            f"Need either {_VAR_NAMES} or {_MET_VARS}. "
+            f"Found: {sorted(ds.data_vars)}"
+        )
+
+    actual_raw = _season_mean(ds, time_name, year, season_months)
 
     # Climatology: average the season mean over all available baseline years.
-    available_years = sorted(set(ds.time.dt.year.values.tolist()))
+    available_years = sorted(set(ds[time_name].dt.year.values.tolist()))
     clim_years = [y for y in available_years if clim_start <= y <= clim_end]
     if not clim_years:
-        raise ValueError(
-            f"No data in climatology period {clim_start}–{clim_end}. "
-            "Check the dataset covers that range."
+        warnings.warn(
+            f"No years found in requested climatology period {clim_start}–{clim_end}; "
+            f"using available years {available_years[0]}–{available_years[-1]} instead.",
+            stacklevel=2,
         )
-    clim_raw = xr.concat([_season_mean(ds, y, season_months) for y in clim_years], dim="year").mean(dim="year")
+        clim_years = available_years
+    clim_raw = xr.concat(
+        [_season_mean(ds, time_name, y, season_months) for y in clim_years], dim="year"
+    ).mean(dim="year")
     anom_raw = actual_raw - clim_raw
 
-    def _net_w(ds_slice: xr.Dataset) -> xr.DataArray:
-        return sum(ds_slice[v] * _J_PER_DAY_TO_W for v in _VAR_NAMES)  # type: ignore[return-value]
-
     rows = [
-        (f"{year}  {season_str}", actual_raw, 120.0),
-        (f"Climatology  {clim_start}–{clim_end}", clim_raw, 120.0),
-        (f"Anomaly  {year}", anom_raw, 40.0),
+        (f"{year}  {season_str}", actual_raw),
+        (f"Climatology  {clim_start}–{clim_end}", clim_raw),
+        (f"Anomaly  {year}", anom_raw),
     ]
 
     proj = ccrs.SouthPolarStereo()
-    nrows, ncols = 3, 5
+    nrows = 3
+    ncols = 5 if has_flux else 4
     fig, axes = plt.subplots(
         nrows, ncols,
         figsize=(22, 13),
         subplot_kw={"projection": proj},
     )
 
-    lats = ds.latitude.values
-    lons = ds.longitude.values
+    lats = ds[lat_name].values
+    lons = ds[lon_name].values
     # Restrict to Southern Ocean for plotting.
     lat_mask = lats <= north_lat
     plot_lats = lats[lat_mask]
     lon2d, lat2d = np.meshgrid(lons, plot_lats)
 
-    last_im = None
-    for row_i, (row_title, ds_slice, vmax) in enumerate(rows):
-        all_data = {v: ds_slice[v].values[lat_mask] * _J_PER_DAY_TO_W for v in _VAR_NAMES}
-        net_data = sum(all_data.values())  # type: ignore[arg-type]
-        panels = list(all_data.values()) + [net_data]
+    if has_flux:
+        panel_labels = _VAR_LABELS
+    else:
+        panel_labels = [_MET_LABELS[v] for v in _MET_VARS]
 
-        for col_i, (data, label) in enumerate(zip(panels, _VAR_LABELS)):
+    last_im = None
+    for row_i, (row_title, ds_slice) in enumerate(rows):
+        if has_flux:
+            all_data = {v: ds_slice[v].values[lat_mask] * _J_PER_DAY_TO_W for v in _VAR_NAMES}
+            net_data = sum(all_data.values())  # type: ignore[arg-type]
+            panels = list(all_data.values()) + [net_data]
+            unit = "W m$^{-2}$"
+        else:
+            panels = []
+            for v in _MET_VARS:
+                arr = ds_slice[v].values[lat_mask]
+                if v == "msl":
+                    arr = arr / 100.0  # Pa -> hPa
+                elif v == "t2m":
+                    arr = arr - 273.15  # K -> degC
+                panels.append(arr)
+            unit = "native units"
+
+        for col_i, (data, label) in enumerate(zip(panels, panel_labels)):
             ax = axes[row_i, col_i]
             _add_polar_background(ax, north_lat)
+            # For anomalies use diverging palette; otherwise use sequential palette.
+            if row_i == 2:
+                lim = np.nanpercentile(np.abs(data), 98)
+                lim = max(float(lim), 1e-6)
+                cmap = "RdBu_r"
+                vmin, vmax_plot = -lim, lim
+            else:
+                q02, q98 = np.nanpercentile(data, [2, 98])
+                if not np.isfinite(q02) or not np.isfinite(q98) or q02 == q98:
+                    q02, q98 = float(np.nanmin(data)), float(np.nanmax(data))
+                cmap = "viridis"
+                vmin, vmax_plot = q02, q98
+
             im = ax.pcolormesh(
                 lon2d, lat2d, data,
                 transform=ccrs.PlateCarree(),
-                cmap="RdBu_r",
-                vmin=-vmax, vmax=vmax,
+                cmap=cmap,
+                vmin=vmin, vmax=vmax_plot,
             )
             last_im = im
             ax.set_title(label, fontsize=8)
@@ -149,7 +211,7 @@ def plot_era5_flux_maps(
         last_im, ax=axes.ravel().tolist(),
         orientation="horizontal", fraction=0.02, pad=0.06, shrink=0.6,
     )
-    cbar.set_label("W m⁻²")
+    cbar.set_label(unit)
     fig.tight_layout()
 
     out = Path(output_path)
