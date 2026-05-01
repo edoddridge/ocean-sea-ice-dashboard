@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import pooch
+import requests
 
 
 def download_sie_csv(url: str, filename: str, target_dir: str | Path) -> Path:
@@ -37,3 +40,31 @@ def write_processed_sie(df: pd.DataFrame, processed_dir: str | Path) -> Path:
     out_file = processed_path / "nsidc_sie_daily.csv"
     df.to_csv(out_file, index=True)
     return out_file
+
+
+def list_remote_netcdf_files(base_url: str) -> list[str]:
+    """Return sorted NetCDF file URLs from a directory-style NSIDC HTTP listing."""
+    response = requests.get(base_url, timeout=30)
+    response.raise_for_status()
+
+    hrefs = re.findall(r'href=["\']([^"\']+\.nc)["\']', response.text, flags=re.IGNORECASE)
+    urls = []
+    for href in hrefs:
+        url = urljoin(base_url if base_url.endswith("/") else f"{base_url}/", href)
+        if url.lower().endswith(".nc"):
+            urls.append(url)
+
+    return sorted(set(urls))
+
+
+def _filename_from_url(url: str) -> str:
+    parsed = urlparse(url)
+    return Path(parsed.path).name
+
+
+def download_sic_netcdf_file(url: str, target_dir: str | Path) -> Path:
+    target_path = Path(target_dir)
+    target_path.mkdir(parents=True, exist_ok=True)
+    fname = _filename_from_url(url)
+    local_file = pooch.retrieve(url=url, known_hash=None, path=target_path, fname=fname)
+    return Path(local_file)

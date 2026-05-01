@@ -113,6 +113,14 @@ All anomaly calculations use **1980–2010** as the climatological baseline, set
 python scripts/download_nsidc_sie.py
 ```
 
+1. Download NSIDC gridded sea-ice concentration NetCDF (latest file by default):
+
+```bash
+python scripts/download_nsidc_sic.py
+# download all available files from the remote listing
+python scripts/download_nsidc_sic.py --all
+```
+
 2. Download ERA5 daily or monthly products (defaults to previous month):
 
 ```bash
