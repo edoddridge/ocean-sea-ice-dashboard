@@ -129,11 +129,16 @@ def build_oras5_request(
     download_format: str,
     target_dir: Path,
 ) -> ECMWFRequest:
+    # ORAS5 monthly product stream split (CDS):
+    # - consolidated: 1958-2014
+    # - operational:  2015-present
+    product_type = "consolidated" if year <= 2014 else "operational"
+
     req = {
         "variable": variables,
         "year": [f"{year:04d}"],
         "month": [f"{month:02d}"],
-        "product_type": ["consolidated"],
+        "product_type": [product_type],
         "data_format": output_format,
         "download_format": download_format,
     }
