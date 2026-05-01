@@ -125,8 +125,7 @@ def build_oras5_request(
     variables: list[str],
     year: int,
     month: int,
-    output_format: str,
-    download_format: str,
+    vertical_resolution: str,
     target_dir: Path,
 ) -> ECMWFRequest:
     # ORAS5 monthly product stream split (CDS):
@@ -139,8 +138,7 @@ def build_oras5_request(
         "year": [f"{year:04d}"],
         "month": [f"{month:02d}"],
         "product_type": [product_type],
-        "data_format": output_format,
-        "download_format": download_format,
+        "vertical_resolution": vertical_resolution,
     }
 
     target = target_dir / f"oras5_monthly_{year:04d}{month:02d}.nc"
@@ -196,8 +194,7 @@ def build_requests(
                     variables=dataset_config["variables"],
                     year=year,
                     month=month,
-                    output_format=dataset_config["output_format"],
-                    download_format=dataset_config["download_format"],
+                    vertical_resolution=dataset_config.get("vertical_resolution", "all_levels"),
                     target_dir=target_dir,
                 )
             )

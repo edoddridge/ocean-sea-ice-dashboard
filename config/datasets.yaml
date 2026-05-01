@@ -25,9 +25,8 @@ ecmwf:
     variables:
       - "potential_temperature"
       - "salinity"
+    vertical_resolution: "all_levels"
     area: null  # Keep global data in archive.
-    output_format: "netcdf"
-    download_format: "unarchived"
     years:
       start: 1993
       end: 2026

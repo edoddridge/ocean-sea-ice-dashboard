@@ -39,17 +39,23 @@ Repository for downloading, processing, plotting, and interactively displaying o
 pip install -e .[plotting,dev]
 ```
 
-3. Configure ECMWF credentials in `~/.ecmwfapirc` (JSON format):
+3. Configure ECMWF Data Stores credentials using one of the documented methods:
 
-```json
-{
-    "url": "https://cds.climate.copernicus.eu/api",
-    "key": "<your-UID>:<your-API-key>"
-}
+   - Keyword arguments when creating the client (handled by this project internally).
+   - Environment variables:
+     - `ECMWF_DATASTORES_URL`
+     - `ECMWF_DATASTORES_KEY`
+   - Configuration file at `~/.ecmwfdatastoresrc` (or path set by `ECMWF_DATASTORES_RC_FILE`).
+
+Recommended `~/.ecmwfdatastoresrc` format:
+
+```yaml
+url: https://cds.climate.copernicus.eu/api
+key: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 ```
 
-Your UID and API key are available at https://cds.climate.copernicus.eu/profile after logging in.
-The scripts read this file automatically; no additional credential setup is required.
+The API key is available from your CDS account profile:
+https://cds.climate.copernicus.eu/profile
 
 ---
 
