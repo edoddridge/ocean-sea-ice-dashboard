@@ -51,7 +51,7 @@ nsidc:
     product: "G02202"
     version: "6"
     hemisphere: "south"
-    base_url: "https://noaadata.apps.nsidc.org/NOAA/G02202/south/monthly/"
+    base_url: "https://noaadata.apps.nsidc.org/NOAA/G02202_V6/south/monthly/"
     variable: "cdr_seaice_conc_monthly"
 
 paths:

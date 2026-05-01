@@ -44,8 +44,29 @@ def write_processed_sie(df: pd.DataFrame, processed_dir: str | Path) -> Path:
 
 def list_remote_netcdf_files(base_url: str) -> list[str]:
     """Return sorted NetCDF file URLs from a directory-style NSIDC HTTP listing."""
-    response = requests.get(base_url, timeout=30)
-    response.raise_for_status()
+    candidates = [base_url]
+    # Handle legacy configuration that omits the dataset version suffix.
+    if "G02202/south/monthly" in base_url:
+        candidates.append(base_url.replace("G02202/south/monthly", "G02202_V6/south/monthly"))
+
+    response = None
+    last_error: Exception | None = None
+    for url in candidates:
+        try:
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+            base_url = url
+            break
+        except requests.HTTPError as exc:
+            last_error = exc
+            continue
+
+    if response is None:
+        raise RuntimeError(
+            f"Could not access NSIDC listing URL: {base_url}. "
+            "For G02202 v6 monthly SIC, expected path resembles "
+            "https://noaadata.apps.nsidc.org/NOAA/G02202_V6/south/monthly/."
+        ) from last_error
 
     hrefs = re.findall(r'href=["\']([^"\']+\.nc)["\']', response.text, flags=re.IGNORECASE)
     urls = []
