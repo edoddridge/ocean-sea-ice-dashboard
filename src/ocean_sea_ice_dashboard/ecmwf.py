@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -10,6 +11,7 @@ from ecmwf.datastores import Client
 
 
 _ECMWF_API_RC = Path.home() / ".ecmwfapirc"
+_ECMWF_DATASTORES_RC = Path.home() / ".ecmwfdatastoresrc"
 # CDS API URL used by ecmwf-datastores-client (ERA5 / ORAS5 via Copernicus CDS)
 _CDS_URL = "https://cds.climate.copernicus.eu/api"
 
@@ -17,24 +19,49 @@ _CDS_URL = "https://cds.climate.copernicus.eu/api"
 def _make_client() -> Client:
     """Instantiate ecmwf.datastores Client.
 
-    Credentials are read, in order, from:
-    1. ~/.ecmwfapirc  (JSON with 'key' and optionally 'url')
-    2. ~/.ecmwfdatastoresrc  (YAML read automatically by Client)
-    3. ECMWF_DATASTORES_URL / ECMWF_DATASTORES_KEY environment variables
+    Follow the documented ecmwf-datastores-client configuration chain:
+    1. keyword args at Client(...) instantiation
+    2. ECMWF_DATASTORES_URL / ECMWF_DATASTORES_KEY environment variables
+    3. ~/.ecmwfdatastoresrc (or ECMWF_DATASTORES_RC_FILE)
 
-    The ~/.ecmwfapirc format is::
+    This helper prefers (2) and (3) exactly as documented.  If those are not set,
+    it falls back to legacy ~/.ecmwfapirc and maps it into Client keyword args.
+
+    Legacy ~/.ecmwfapirc format::
 
         {"url": "https://cds.climate.copernicus.eu/api", "key": "<your-uid>:<your-api-key>"}
     """
+
+    # Use official datastores configuration sources when available.
+    env_has_datastores = (
+        bool(os.getenv("ECMWF_DATASTORES_URL"))
+        and bool(os.getenv("ECMWF_DATASTORES_KEY"))
+    )
+    rc_file_override = os.getenv("ECMWF_DATASTORES_RC_FILE")
+    rc_path = Path(rc_file_override).expanduser() if rc_file_override else _ECMWF_DATASTORES_RC
+
+    if env_has_datastores or rc_path.exists():
+        return Client()
+
+    # Fallback for legacy cdsapi credentials in ~/.ecmwfapirc.
     if _ECMWF_API_RC.exists():
-        with _ECMWF_API_RC.open() as fh:
+        with _ECMWF_API_RC.open(encoding="utf-8") as fh:
             rc = json.load(fh)
-        key = rc.get("key", "")
+        raw_key = str(rc.get("key", "")).strip()
+        if not raw_key:
+            raise ValueError("Found ~/.ecmwfapirc but it does not contain a non-empty 'key'.")
+
+        # Legacy format often uses '<uid>:<api-key>'; datastores expects just api-key.
+        key = raw_key.split(":", maxsplit=1)[-1].strip()
         # ~/.ecmwfapirc may contain a legacy ECMWF API URL; always use the CDS endpoint.
         url = _CDS_URL
         return Client(url=url, key=key)
-    # Fall back to ~/.ecmwfdatastoresrc or environment variables.
-    return Client()
+
+    raise FileNotFoundError(
+        "ECMWF credentials not found. Configure either ECMWF_DATASTORES_URL/KEY or "
+        "~/.ecmwfdatastoresrc as documented by ecmwf-datastores-client. "
+        "Legacy ~/.ecmwfapirc is also supported as fallback."
+    )
 
 
 @dataclass
