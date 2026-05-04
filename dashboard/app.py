@@ -730,8 +730,9 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     var_w = pn.widgets.Select(name="ORAS5 variable", options={"Temperature": "votemper", "Salinity": "vosaline"}, value="votemper")
     region_w = pn.widgets.Select(name="Region", options=list(REGION_OPTIONS.keys()), value=f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S")
     hov_mode_w = pn.widgets.RadioButtonGroup(name="Hovmoller", options=["Absolute", "Monthly anomaly"], value="Absolute")
+    hov_shallow_w = pn.widgets.Checkbox(name="Zoom to upper 500 m", value=False)
 
-    def _build(year: int, month: int, var: str, region_name: str, hov_mode: str):
+    def _build(year: int, month: int, var: str, region_name: str, hov_mode: str, hov_shallow: bool):
         ds = _oras5_open(year, month, var)
         if ds is None:
             return _empty_msg(f"No ORAS5 archive/member for {year}-{month:02d} ({var}).")
@@ -842,11 +843,12 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             rights = np.tile(t_edges[1:], N_d)
             flat_vals = hov_field.ravel().astype(float)
 
+            y_bottom = min(float(d_edges[-1]), 500.0) if hov_shallow else float(d_edges[-1])
             p_hov = figure(
                 height=420,
                 sizing_mode="stretch_width",
                 x_axis_type="datetime",
-                y_range=(float(d_edges[-1]), float(d_edges[0])),
+                y_range=(y_bottom, float(d_edges[0])),
                 title=f"ORAS5 {var} Hovmoller{hov_title_suffix} ({region_name})",
                 tools="pan,wheel_zoom,box_zoom,reset,save",
             )
@@ -872,9 +874,9 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             )
 
         ds.close()
-        return pn.Column(pn.Row(var_w, region_w, hov_mode_w), pn.Row(p_map, p_profile), pn.Row(p_hov))
+        return pn.Column(pn.Row(var_w, region_w, hov_mode_w, hov_shallow_w), pn.Row(p_map, p_profile), pn.Row(p_hov))
 
-    return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w, hov_mode=hov_mode_w)
+    return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w, hov_mode=hov_mode_w, hov_shallow=hov_shallow_w)
 
 
 def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
