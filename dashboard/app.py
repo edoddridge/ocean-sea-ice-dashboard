@@ -12,9 +12,16 @@ import pandas as pd
 import panel as pn
 from pyproj import Transformer
 import xarray as xr
-from bokeh.models import ColumnDataSource, HoverTool, LinearColorMapper
+from bokeh.models import BasicTicker, ColorBar, ColumnDataSource, HoverTool, LinearColorMapper, PrintfTickFormatter
 from bokeh.palettes import Turbo256
 from bokeh.plotting import figure
+
+try:
+    import cmocean
+    from matplotlib import colors as mcolors
+except Exception:  # pragma: no cover - optional dependency fallback
+    cmocean = None
+    mcolors = None
 
 from ocean_sea_ice_dashboard.config import load_config
 
@@ -51,6 +58,47 @@ def _empty_msg(msg: str) -> pn.pane.Markdown:
     return pn.pane.Markdown(f"**{msg}**")
 
 
+def _sample_cmocean(name: str, n: int = 256, prefer_light_high: bool = False) -> list[str]:
+    if cmocean is None or mcolors is None:
+        return Turbo256
+
+    cmap = getattr(cmocean.cm, name, None)
+    if cmap is None:
+        return Turbo256
+
+    palette = [mcolors.to_hex(cmap(i / (n - 1))) for i in range(n)]
+    if prefer_light_high:
+        rgb0 = np.array(mcolors.to_rgb(palette[0]))
+        rgb1 = np.array(mcolors.to_rgb(palette[-1]))
+        lum0 = float(np.dot(rgb0, np.array([0.2126, 0.7152, 0.0722])))
+        lum1 = float(np.dot(rgb1, np.array([0.2126, 0.7152, 0.0722])))
+        if lum1 < lum0:
+            palette = list(reversed(palette))
+    return palette
+
+
+PALETTE_RED_BLUE = _sample_cmocean("balance")
+PALETTE_SIC_CONC = _sample_cmocean("ice", prefer_light_high=True)
+PALETTE_SIC_ANOM = _sample_cmocean("curl")
+PALETTE_SST_ANOM = _sample_cmocean("delta")
+
+
+def _add_polar_graticule(p):
+    line_color = "#A0AAB8"
+    lat_vals = np.linspace(-90.0, LAT_CUTOFF, 220)
+
+    for lon in np.arange(-180, 181, 30):
+        lon_vals = np.full_like(lat_vals, lon, dtype=float)
+        x_m, y_m = _LL_TO_PS.transform(lon_vals, lat_vals)
+        p.line(x_m / 1000.0, y_m / 1000.0, line_color=line_color, line_alpha=0.35, line_width=1)
+
+    lon_circle = np.linspace(-180.0, 180.0, 361)
+    for lat in np.arange(-80, int(LAT_CUTOFF) + 1, 10):
+        lat_circle = np.full_like(lon_circle, lat, dtype=float)
+        x_m, y_m = _LL_TO_PS.transform(lon_circle, lat_circle)
+        p.line(x_m / 1000.0, y_m / 1000.0, line_color=line_color, line_alpha=0.35, line_width=1)
+
+
 def _line_plot(x, y, title: str, x_label: str, y_label: str, x_datetime: bool = True):
     p = figure(
         height=320,
@@ -65,10 +113,23 @@ def _line_plot(x, y, title: str, x_label: str, y_label: str, x_datetime: bool = 
     return p
 
 
-def _geo_scatter_plot(lon, lat, val, title: str, cbar_label: str, apply_lat_cutoff: bool = True):
+def _geo_scatter_plot(
+    lon,
+    lat,
+    val,
+    title: str,
+    cbar_label: str,
+    apply_lat_cutoff: bool = True,
+    palette: list[str] | None = None,
+    symmetric: bool = False,
+    value_range: tuple[float, float] | None = None,
+    mask_below: float | None = None,
+):
     finite = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(val)
     if apply_lat_cutoff:
         finite &= lat <= LAT_CUTOFF
+    if mask_below is not None:
+        finite &= val >= mask_below
     if finite.sum() == 0:
         return _line_plot([], [], f"{title} (no valid data)", "x (km)", "y (km)", x_datetime=False)
 
@@ -85,20 +146,54 @@ def _geo_scatter_plot(lon, lat, val, title: str, cbar_label: str, apply_lat_cuto
     y_km = (y_m[::stride]) / 1000.0
     val = val[::stride]
 
-    mapper = LinearColorMapper(palette=Turbo256, low=float(np.nanpercentile(val, 2)), high=float(np.nanpercentile(val, 98)))
+    if value_range is not None:
+        low, high = value_range
+    elif symmetric:
+        lim = float(np.nanpercentile(np.abs(val), 98))
+        lim = max(lim, 1e-6)
+        low, high = -lim, lim
+    else:
+        low, high = float(np.nanpercentile(val, 2)), float(np.nanpercentile(val, 98))
+        if not np.isfinite(low) or not np.isfinite(high) or np.isclose(low, high):
+            low = float(np.nanmin(val))
+            high = float(np.nanmax(val))
+
+    mapper = LinearColorMapper(palette=palette or Turbo256, low=low, high=high)
 
     source = ColumnDataSource(data={"x": x_km, "y": y_km, "lon": lon, "lat": lat, "val": val})
+
+    # Fit the projected map tightly to valid data so each panel fills the frame.
+    x_lo, x_hi = float(np.nanpercentile(x_km, 1)), float(np.nanpercentile(x_km, 99))
+    y_lo, y_hi = float(np.nanpercentile(y_km, 1)), float(np.nanpercentile(y_km, 99))
+    dx = max(x_hi - x_lo, 1.0)
+    dy = max(y_hi - y_lo, 1.0)
+    span = max(dx, dy) * 1.03
+    x_mid = 0.5 * (x_hi + x_lo)
+    y_mid = 0.5 * (y_hi + y_lo)
+
     p = figure(
-        height=420,
+        height=560,
         sizing_mode="stretch_width",
         title=title,
         tools="pan,wheel_zoom,box_zoom,reset,save",
         x_axis_label="Polar stereographic x (km)",
         y_axis_label="Polar stereographic y (km)",
         match_aspect=True,
+        x_range=(x_mid - 0.5 * span, x_mid + 0.5 * span),
+        y_range=(y_mid - 0.5 * span, y_mid + 0.5 * span),
     )
     p.scatter("x", "y", source=source, size=4, alpha=0.7, line_alpha=0, color={"field": "val", "transform": mapper})
+    _add_polar_graticule(p)
     p.add_tools(HoverTool(tooltips=[("lon", "@lon{0.00}"), ("lat", "@lat{0.00}"), (cbar_label, "@val{0.000}")]))
+
+    color_bar = ColorBar(
+        color_mapper=mapper,
+        ticker=BasicTicker(desired_num_ticks=6),
+        formatter=PrintfTickFormatter(format="%.2f"),
+        label_standoff=10,
+        title=cbar_label,
+    )
+    p.add_layout(color_bar, "right")
     return p
 
 
@@ -214,6 +309,30 @@ def _sic_climatology(month: int) -> xr.DataArray | None:
         arrays.append(ds["cdr_seaice_conc_monthly"].isel(time=0))
         ds.close()
     return xr.concat(arrays, dim="sample").mean(dim="sample")
+
+
+def _oras5_surface_climatology(month: int, variable: str = "votemper") -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    fields = []
+    lon2d = None
+    lat2d = None
+
+    for (yy, mm) in sorted(_list_oras5_archives().keys()):
+        if mm != month:
+            continue
+        ds = _oras5_open(yy, mm, variable)
+        if ds is None:
+            continue
+        if lon2d is None or lat2d is None:
+            lon2d = ds["nav_lon"].values
+            lat2d = ds["nav_lat"].values
+        fields.append(ds[variable].isel(time_counter=0, deptht=0).values)
+        ds.close()
+
+    if not fields or lon2d is None or lat2d is None:
+        return None
+
+    clim = np.nanmean(np.stack(fields, axis=0), axis=0)
+    return lon2d, lat2d, clim
 
 
 def _extract_oras5_member(archive: Path, prefix: str) -> Path | None:
@@ -347,7 +466,17 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
             label = "m s^-1"
 
         lon2d, lat2d = np.meshgrid(ds[lon_name].values, ds[lat_name].values)
-        p_map = _geo_scatter_plot(_to_lon180(lon2d.ravel()), lat2d.ravel(), vals.ravel(), f"ERA5 {_month_name(month)} {year}: {var}", label)
+        map_palette = PALETTE_RED_BLUE if var in {"u10", "v10"} else None
+        map_symmetric = var in {"u10", "v10"}
+        p_map = _geo_scatter_plot(
+            _to_lon180(lon2d.ravel()),
+            lat2d.ravel(),
+            vals.ravel(),
+            f"ERA5 {_month_name(month)} {year}: {var}",
+            label,
+            palette=map_palette,
+            symmetric=map_symmetric,
+        )
 
         idx = _era5_area_index()
         if idx.empty:
@@ -401,13 +530,18 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
         else:
             anom = np.full_like(sic, np.nan)
 
+        sic_masked = np.where(sic < 0.05, np.nan, sic)
+
         p_sic = _geo_scatter_plot(
             _to_lon180(lon2d.ravel()),
             lat2d.ravel(),
-            sic.ravel(),
+            sic_masked.ravel(),
             f"SIC {_month_name(month)} {year}",
             "fraction",
             apply_lat_cutoff=True,
+            palette=PALETTE_SIC_CONC,
+            value_range=(0.05, 1.0),
+            mask_below=0.05,
         )
         p_anom = _geo_scatter_plot(
             _to_lon180(lon2d.ravel()),
@@ -416,6 +550,8 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             f"SIC anomaly {_month_name(month)} {year}",
             "fraction",
             apply_lat_cutoff=True,
+            palette=PALETTE_RED_BLUE,
+            symmetric=True,
         )
         ds.close()
         return pn.Column(pn.Row(p_sic, p_anom))
@@ -461,7 +597,7 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     return pn.bind(_build, year=year_w, month=month_w, var=var_w)
 
 
-def _coupled_tab():
+def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     sie = _monthly_anomaly(_load_sie_monthly(), "sea_ice_extent_million_km2")
     era = _era5_area_index()
     if sie.empty or era.empty:
@@ -487,7 +623,67 @@ def _coupled_tab():
     p_scatter.xaxis.axis_label = "SIE anomaly (million km²)"
     p_scatter.yaxis.axis_label = "t2m anomaly (°C)"
 
-    return pn.Column(pn.Row(p_dual, p_scatter))
+    def _coupled_maps(year: int, month: int):
+        # SST anomaly (ORAS5 surface temperature relative to month climatology)
+        ds_oras = _oras5_open(year, month, "votemper")
+        oras_clim = _oras5_surface_climatology(month, "votemper")
+        if ds_oras is not None and oras_clim is not None:
+            lon2d_o = ds_oras["nav_lon"].values
+            lat2d_o = ds_oras["nav_lat"].values
+            sst = ds_oras["votemper"].isel(time_counter=0, deptht=0).values
+            _, _, sst_clim = oras_clim
+            sst_anom = sst - sst_clim
+            p_sst_anom = _geo_scatter_plot(
+                _to_lon180(lon2d_o.ravel()),
+                lat2d_o.ravel(),
+                sst_anom.ravel(),
+                f"SST anomaly {_month_name(month)} {year}",
+                "°C",
+                apply_lat_cutoff=True,
+                palette=PALETTE_SST_ANOM,
+                symmetric=True,
+            )
+            ds_oras.close()
+        else:
+            if ds_oras is not None:
+                ds_oras.close()
+            p_sst_anom = _empty_msg(f"No ORAS5 SST anomaly data for {year}-{month:02d}.")
+
+        # SIC anomaly (NSIDC concentration relative to month climatology)
+        ds_sic = _sic_open(year, month)
+        sic_clim = _sic_climatology(month)
+        if ds_sic is not None and sic_clim is not None:
+            sic = ds_sic["cdr_seaice_conc_monthly"].isel(time=0).values
+            if "longitude" in ds_sic.variables and "latitude" in ds_sic.variables:
+                lon2d_s = ds_sic["longitude"].values
+                lat2d_s = ds_sic["latitude"].values
+            else:
+                xx, yy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
+                transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
+                lon2d_s, lat2d_s = transformer.transform(xx, yy)
+
+            sic_anom = sic - sic_clim.values
+            p_sic_anom = _geo_scatter_plot(
+                _to_lon180(lon2d_s.ravel()),
+                lat2d_s.ravel(),
+                sic_anom.ravel(),
+                f"SIC anomaly {_month_name(month)} {year}",
+                "fraction",
+                apply_lat_cutoff=True,
+                palette=PALETTE_SIC_ANOM,
+                symmetric=True,
+            )
+            ds_sic.close()
+        else:
+            if ds_sic is not None:
+                ds_sic.close()
+            p_sic_anom = _empty_msg(f"No SIC anomaly data for {year}-{month:02d}.")
+
+        return pn.Row(p_sst_anom, p_sic_anom)
+
+    coupled_maps = pn.bind(_coupled_maps, year=year_w, month=month_w)
+
+    return pn.Column(pn.Row(p_dual, p_scatter), coupled_maps)
 
 
 def _data_qa_tab():
@@ -545,7 +741,7 @@ def build_dashboard() -> pn.template.FastListTemplate:
         ("Atmosphere", _atmosphere_tab(year_w, month_w)),
         ("SIC Maps", _sic_tab(year_w, month_w)),
         ("Ocean", _ocean_tab(year_w, month_w)),
-        ("Coupled", _coupled_tab()),
+        ("Coupled", _coupled_tab(year_w, month_w)),
         ("Data & QA", _data_qa_tab()),
         dynamic=True,
     )

@@ -21,6 +21,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
+try:
+    import cmocean
+except Exception:  # pragma: no cover - optional dependency fallback
+    cmocean = None
+
 #: Northern boundary used for Southern Ocean polar stereographic views.
 NORTH_BOUNDARY = -40.0
 CLIM_START = 1980
@@ -65,7 +70,30 @@ def _add_polar_background(ax: plt.Axes, north_lat: float) -> None:
     ax.set_extent([-180, 180, -90, north_lat], ccrs.PlateCarree())
     ax.add_feature(cfeature.LAND, color="lightgrey", zorder=3)
     ax.add_feature(cfeature.COASTLINE, linewidth=0.5, zorder=4)
-    ax.gridlines(linestyle="--", linewidth=0.4, color="grey", alpha=0.4)
+    ax.gridlines(linestyle="--", linewidth=0.6, color="grey", alpha=0.5)
+
+
+def _zoom_to_data(ax: plt.Axes, lon2d: np.ndarray, lat2d: np.ndarray, north_lat: float) -> None:
+    valid = np.isfinite(lon2d) & np.isfinite(lat2d) & (lat2d <= north_lat)
+    if not np.any(valid):
+        return
+
+    pts = ax.projection.transform_points(ccrs.PlateCarree(), lon2d[valid], lat2d[valid])
+    x = pts[:, 0]
+    y = pts[:, 1]
+    finite = np.isfinite(x) & np.isfinite(y)
+    if not np.any(finite):
+        return
+
+    x = x[finite]
+    y = y[finite]
+    x_lo, x_hi = np.nanpercentile(x, [1, 99])
+    y_lo, y_hi = np.nanpercentile(y, [1, 99])
+    span = max(float(x_hi - x_lo), float(y_hi - y_lo), 1.0) * 1.03
+    x_mid = 0.5 * float(x_hi + x_lo)
+    y_mid = 0.5 * float(y_hi + y_lo)
+    ax.set_xlim(x_mid - 0.5 * span, x_mid + 0.5 * span)
+    ax.set_ylim(y_mid - 0.5 * span, y_mid + 0.5 * span)
 
 
 def plot_era5_flux_maps(
@@ -157,8 +185,8 @@ def plot_era5_flux_maps(
         panel_labels = _VAR_LABELS
     else:
         panel_labels = [_MET_LABELS[v] for v in _MET_VARS]
+    unit = "W m$^{-2}$" if has_flux else "native units"
 
-    last_im = None
     for row_i, (row_title, ds_slice) in enumerate(rows):
         if has_flux:
             all_data = {v: ds_slice[v].values[lat_mask] * _J_PER_DAY_TO_W for v in _VAR_NAMES}
@@ -183,14 +211,21 @@ def plot_era5_flux_maps(
             if row_i == 2:
                 lim = np.nanpercentile(np.abs(data), 98)
                 lim = max(float(lim), 1e-6)
-                cmap = "RdBu_r"
+                cmap = cmocean.cm.balance if cmocean is not None else "RdBu_r"
                 vmin, vmax_plot = -lim, lim
             else:
-                q02, q98 = np.nanpercentile(data, [2, 98])
-                if not np.isfinite(q02) or not np.isfinite(q98) or q02 == q98:
-                    q02, q98 = float(np.nanmin(data)), float(np.nanmax(data))
-                cmap = "viridis"
-                vmin, vmax_plot = q02, q98
+                # Winds are signed fields and are clearer with a diverging palette.
+                if has_met and _MET_VARS[col_i] in {"u10", "v10"}:
+                    lim = np.nanpercentile(np.abs(data), 98)
+                    lim = max(float(lim), 1e-6)
+                    cmap = cmocean.cm.balance if cmocean is not None else "RdBu_r"
+                    vmin, vmax_plot = -lim, lim
+                else:
+                    q02, q98 = np.nanpercentile(data, [2, 98])
+                    if not np.isfinite(q02) or not np.isfinite(q98) or q02 == q98:
+                        q02, q98 = float(np.nanmin(data)), float(np.nanmax(data))
+                    cmap = "viridis"
+                    vmin, vmax_plot = q02, q98
 
             im = ax.pcolormesh(
                 lon2d, lat2d, data,
@@ -198,7 +233,10 @@ def plot_era5_flux_maps(
                 cmap=cmap,
                 vmin=vmin, vmax=vmax_plot,
             )
-            last_im = im
+            _zoom_to_data(ax, lon2d, lat2d, north_lat)
+            cbar = fig.colorbar(im, ax=ax, orientation="vertical", fraction=0.045, pad=0.02)
+            cbar.set_label(unit, fontsize=7)
+            cbar.ax.tick_params(labelsize=7)
             ax.set_title(label, fontsize=8)
             if col_i == 0:
                 ax.text(
@@ -207,15 +245,10 @@ def plot_era5_flux_maps(
                 )
 
     fig.suptitle(f"ERA5 Surface Heat Fluxes – {season_str}  {year}", fontsize=13, y=1.01)
-    cbar = fig.colorbar(
-        last_im, ax=axes.ravel().tolist(),
-        orientation="horizontal", fraction=0.02, pad=0.06, shrink=0.6,
-    )
-    cbar.set_label(unit)
     fig.tight_layout()
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=150, bbox_inches="tight")
+    fig.savefig(str(out), dpi=150, bbox_inches="tight")
     plt.close(fig)
     return out

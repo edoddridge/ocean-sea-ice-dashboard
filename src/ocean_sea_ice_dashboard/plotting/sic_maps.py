@@ -11,24 +11,54 @@ from __future__ import annotations
 
 import calendar
 from pathlib import Path
+from typing import Sequence
 
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+from matplotlib import colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+
+try:
+    import cmocean
+except Exception:  # pragma: no cover - optional dependency fallback
+    cmocean = None
 
 NORTH_BOUNDARY = -40.0
 CLIM_START = 1980
 CLIM_END = 2010
 
-#: 15 % threshold for the conventional ice edge.
-ICE_EDGE_THRESHOLD = 0.15
+#: Minimum SIC displayed in maps (5%).
+ICE_EDGE_THRESHOLD = 0.05
+
+
+def _zoom_to_data(ax: plt.Axes, lon2d: np.ndarray, lat2d: np.ndarray, north_lat: float) -> None:
+    valid = np.isfinite(lon2d) & np.isfinite(lat2d) & (lat2d <= north_lat)
+    if not np.any(valid):
+        return
+
+    pts = ax.projection.transform_points(ccrs.PlateCarree(), lon2d[valid], lat2d[valid])
+    x = pts[:, 0]
+    y = pts[:, 1]
+    finite = np.isfinite(x) & np.isfinite(y)
+    if not np.any(finite):
+        return
+
+    x = x[finite]
+    y = y[finite]
+    x_lo, x_hi = np.nanpercentile(x, [1, 99])
+    y_lo, y_hi = np.nanpercentile(y, [1, 99])
+    span = max(float(x_hi - x_lo), float(y_hi - y_lo), 1.0) * 1.03
+    x_mid = 0.5 * float(x_hi + x_lo)
+    y_mid = 0.5 * float(y_hi + y_lo)
+    ax.set_xlim(x_mid - 0.5 * span, x_mid + 0.5 * span)
+    ax.set_ylim(y_mid - 0.5 * span, y_mid + 0.5 * span)
 
 
 def plot_sic_climatology(
     ds: xr.Dataset,
-    months: list[int] = (2, 9),
+    months: Sequence[int] = (2, 9),
     output_path: str | Path = "plots/maps/NSIDC_sic_climatology_map.png",
     clim_start: int = CLIM_START,
     clim_end: int = CLIM_END,
@@ -37,8 +67,8 @@ def plot_sic_climatology(
     """Sea-ice concentration climatology maps for the requested months.
 
     Each requested month is shown as a separate panel with:
-    - Blue-to-white shading for SIC above 15 %
-    - Magenta contour for the 15 % ice edge
+    - Dark-blue to white shading for SIC above 5 %
+    - White indicating 100 % SIC
     - Polar stereographic projection (South Pole)
 
     Translated from NSIDC_sic_clim_map.ncl.
@@ -83,25 +113,23 @@ def plot_sic_climatology(
     proj = ccrs.SouthPolarStereo()
     fig, axes = plt.subplots(
         1, len(months),
-        figsize=(7 * len(months), 8),
+        figsize=(8.5 * len(months), 10),
         subplot_kw={"projection": proj},
     )
     if len(months) == 1:
         axes = [axes]
 
-    cmap = plt.cm.Blues_r
-    norm = plt.Normalize(vmin=ICE_EDGE_THRESHOLD, vmax=0.95)
-    last_im = None
-
+    cmap = cmocean.cm.ice if cmocean is not None else plt.cm.Blues_r
+    norm = mcolors.Normalize(vmin=ICE_EDGE_THRESHOLD, vmax=1.0)
     for ax, (month_name, clim_data) in zip(axes, clim_panels):
         ax.set_extent([-180, 180, -90, north_lat], ccrs.PlateCarree())
         ax.add_feature(cfeature.LAND, color="lightgrey", zorder=3)
         ax.add_feature(cfeature.COASTLINE, linewidth=0.5, zorder=4)
-        ax.gridlines(linestyle="--", linewidth=0.4, color="grey", alpha=0.4)
+        ax.gridlines(linestyle="--", linewidth=0.6, color="grey", alpha=0.5)
         ax.set_facecolor(cmap(0))  # open-ocean colour matches colormap base
 
         data = clim_data.values.copy()
-        # Mask ice-free areas (SIC < 15 %) as transparent.
+        # Mask low-concentration areas (SIC < 5 %) as transparent.
         data_masked = np.where(data < ICE_EDGE_THRESHOLD, np.nan, data)
 
         im = ax.pcolormesh(
@@ -111,33 +139,18 @@ def plot_sic_climatology(
             norm=norm,
             zorder=2,
         )
-        last_im = im
-
-        # Ice edge contour at 15 %.
-        try:
-            ax.contour(
-                lon2d, lat2d, data,
-                levels=[ICE_EDGE_THRESHOLD],
-                colors="magenta",
-                linewidths=2.0,
-                transform=ccrs.PlateCarree(),
-                zorder=5,
-            )
-        except Exception:
-            pass  # contour silently skipped if not enough valid data
+        _zoom_to_data(ax, lon2d, lat2d, north_lat)
+        cbar = fig.colorbar(im, ax=ax, orientation="vertical", fraction=0.045, pad=0.02)
+        cbar.set_label("Sea-ice concentration", fontsize=8)
+        cbar.ax.tick_params(labelsize=7)
 
         ax.set_title(f"{month_name}  ({clim_start}–{clim_end})", fontsize=11)
 
-    plt.colorbar(
-        last_im, ax=axes,
-        orientation="horizontal", fraction=0.04, pad=0.05,
-        label="Sea-ice concentration",
-    )
     fig.suptitle("NSIDC G02202 v6  Sea-Ice Concentration Climatology", fontsize=13)
     fig.tight_layout()
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=150, bbox_inches="tight")
+    fig.savefig(str(out), dpi=150, bbox_inches="tight")
     plt.close(fig)
     return out
