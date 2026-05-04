@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import hashlib
 import re
 import warnings
 import zipfile
@@ -34,6 +35,7 @@ ORAS5_DIR = DATA / "oras5"
 NSIDC_DIR = DATA / "nsidc"
 PROCESSED_DIR = DATA / "processed"
 ORAS5_CACHE_DIR = PROCESSED_DIR / "oras5_cache"
+HOVMOLLER_CACHE_DIR = PROCESSED_DIR / "hovmoller_cache"
 
 cfg = load_config(ROOT / "config" / "datasets.yaml")
 BASELINE_START = int(cfg["climatology"]["baseline_start"])
@@ -55,6 +57,10 @@ REGION_OPTIONS: dict[str, dict[str, float]] = {
 
 def _month_name(month: int) -> str:
     return calendar.month_abbr[int(month)]
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
 def _to_lon180(lon: np.ndarray) -> np.ndarray:
@@ -327,6 +333,24 @@ def _list_oras5_archives() -> dict[tuple[int, int], Path]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _oras5_archive_signature() -> str:
+    """Return a stable signature of available ORAS5 archives for cache invalidation."""
+    h = hashlib.sha256()
+    for key, fp in sorted(_list_oras5_archives().items()):
+        stat = fp.stat()
+        h.update(str(key).encode("utf-8"))
+        h.update(fp.name.encode("utf-8"))
+        h.update(str(stat.st_size).encode("utf-8"))
+        h.update(str(stat.st_mtime_ns).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _hovmoller_cache_path(variable: str, region_name: str) -> Path:
+    HOVMOLLER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return HOVMOLLER_CACHE_DIR / f"oras5_hovmoller_{variable}_{_slugify(region_name)}.npz"
+
+
 def _era5_open(year: int, month: int) -> xr.Dataset | None:
     files = _list_era5_files()
     fp = files.get((year, month))
@@ -438,6 +462,22 @@ def _oras5_open(year: int, month: int, variable: str) -> xr.Dataset | None:
 
 @lru_cache(maxsize=10)
 def _oras5_hovmoller_data(variable: str, region_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    cache_path = _hovmoller_cache_path(variable, region_name)
+    expected_sig = _oras5_archive_signature()
+
+    if cache_path.exists():
+        try:
+            with np.load(cache_path, allow_pickle=False) as cached:
+                cached_sig = str(cached["signature"].item())
+                if cached_sig == expected_sig:
+                    times = cached["times"]
+                    depths = cached["depths"]
+                    values = cached["values"]
+                    return np.asarray(times), np.asarray(depths), np.asarray(values)
+        except Exception:
+            # Corrupt/incompatible cache; rebuild below.
+            pass
+
     times: list[np.datetime64] = []
     profiles: list[np.ndarray] = []
     depths: np.ndarray | None = None
@@ -467,7 +507,23 @@ def _oras5_hovmoller_data(variable: str, region_name: str) -> tuple[np.ndarray, 
         return None
 
     arr = np.stack(profiles, axis=0).T  # (depth, time)
-    return np.array(times), np.asarray(depths, dtype=float), arr
+    times_arr = np.array(times)
+    depths_arr = np.asarray(depths, dtype=float)
+    vals_arr = np.asarray(arr, dtype=np.float32)
+
+    try:
+        np.savez_compressed(
+            cache_path,
+            times=times_arr,
+            depths=depths_arr,
+            values=vals_arr,
+            signature=np.array(expected_sig),
+        )
+    except Exception:
+        # Cache write failures should not block dashboard rendering.
+        pass
+
+    return times_arr, depths_arr, vals_arr
 
 
 def _overview_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
