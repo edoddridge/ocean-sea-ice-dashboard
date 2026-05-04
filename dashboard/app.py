@@ -33,6 +33,9 @@ BASELINE_START = int(cfg["climatology"]["baseline_start"])
 BASELINE_END = int(cfg["climatology"]["baseline_end"])
 LAT_CUTOFF = float(cfg["project"]["region"]["north_boundary_latitude"])
 
+# Geographic <-> projected transforms used for Antarctica-centred map views.
+_LL_TO_PS = Transformer.from_crs("EPSG:4326", "EPSG:3031", always_xy=True)
+
 
 def _month_name(month: int) -> str:
     return calendar.month_abbr[int(month)]
@@ -67,30 +70,34 @@ def _geo_scatter_plot(lon, lat, val, title: str, cbar_label: str, apply_lat_cuto
     if apply_lat_cutoff:
         finite &= lat <= LAT_CUTOFF
     if finite.sum() == 0:
-        return _line_plot([], [], f"{title} (no valid data)", "Longitude", "Latitude", x_datetime=False)
+        return _line_plot([], [], f"{title} (no valid data)", "x (km)", "y (km)", x_datetime=False)
 
     lon = lon[finite]
     lat = lat[finite]
     val = val[finite]
+    x_m, y_m = _LL_TO_PS.transform(lon, lat)
 
     # Decimate dense grids for browser performance.
     stride = max(1, int(np.sqrt(len(val) / 15000)))
     lon = lon[::stride]
     lat = lat[::stride]
+    x_km = (x_m[::stride]) / 1000.0
+    y_km = (y_m[::stride]) / 1000.0
     val = val[::stride]
 
     mapper = LinearColorMapper(palette=Turbo256, low=float(np.nanpercentile(val, 2)), high=float(np.nanpercentile(val, 98)))
 
-    source = ColumnDataSource(data={"lon": lon, "lat": lat, "val": val})
+    source = ColumnDataSource(data={"x": x_km, "y": y_km, "lon": lon, "lat": lat, "val": val})
     p = figure(
         height=420,
         sizing_mode="stretch_width",
         title=title,
         tools="pan,wheel_zoom,box_zoom,reset,save",
-        x_axis_label="Longitude",
-        y_axis_label="Latitude",
+        x_axis_label="Polar stereographic x (km)",
+        y_axis_label="Polar stereographic y (km)",
+        match_aspect=True,
     )
-    p.scatter("lon", "lat", source=source, size=4, alpha=0.7, line_alpha=0, color={"field": "val", "transform": mapper})
+    p.scatter("x", "y", source=source, size=4, alpha=0.7, line_alpha=0, color={"field": "val", "transform": mapper})
     p.add_tools(HoverTool(tooltips=[("lon", "@lon{0.00}"), ("lat", "@lat{0.00}"), (cbar_label, "@val{0.000}")]))
     return p
 
