@@ -813,26 +813,52 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
                 hov_palette = PALETTE_RED_BLUE
 
             mapper = LinearColorMapper(palette=hov_palette, low=vmin, high=vmax)
-            t_ms = hov_times.astype("datetime64[ms]").astype(np.int64)
-            x0 = float(t_ms[0])
-            if len(t_ms) > 1:
-                dt = float(np.nanmedian(np.diff(t_ms)))
-            else:
-                dt = 30.0 * 24.0 * 3600.0 * 1000.0
-            dw = float((t_ms[-1] - t_ms[0]) + dt)
+            t_ms = hov_times.astype("datetime64[ms]").astype(np.int64).astype(float)
 
-            y0 = float(np.nanmin(hov_depths))
-            dh = float(np.nanmax(hov_depths) - np.nanmin(hov_depths))
+            # Compute time cell edges (midpoints between adjacent steps)
+            t_edges = np.empty(len(t_ms) + 1)
+            if len(t_ms) > 1:
+                t_edges[1:-1] = 0.5 * (t_ms[:-1] + t_ms[1:])
+                half_dt0 = 0.5 * (t_ms[1] - t_ms[0])
+                half_dt1 = 0.5 * (t_ms[-1] - t_ms[-2])
+            else:
+                half_dt0 = half_dt1 = 30.0 * 24.0 * 3600.0 * 1000.0
+            t_edges[0] = t_ms[0] - half_dt0
+            t_edges[-1] = t_ms[-1] + half_dt1
+
+            # Compute depth cell edges (midpoints between adjacent levels)
+            d = hov_depths.astype(float)
+            d_edges = np.empty(len(d) + 1)
+            d_edges[1:-1] = 0.5 * (d[:-1] + d[1:])
+            d_edges[0] = d[0] - 0.5 * (d[1] - d[0]) if len(d) > 1 else d[0]
+            d_edges[-1] = d[-1] + 0.5 * (d[-1] - d[-2]) if len(d) > 1 else d[-1] + 1.0
+            d_edges = np.maximum(d_edges, 0.0)  # no negative depths
+
+            # Build flat quad arrays: shape (N_depths * N_times,)
+            N_d, N_t = hov_field.shape
+            tops = np.repeat(d_edges[:-1], N_t)
+            bots = np.repeat(d_edges[1:], N_t)
+            lefts = np.tile(t_edges[:-1], N_d)
+            rights = np.tile(t_edges[1:], N_d)
+            flat_vals = hov_field.ravel().astype(float)
 
             p_hov = figure(
                 height=420,
                 sizing_mode="stretch_width",
                 x_axis_type="datetime",
-                y_range=(float(np.nanmax(hov_depths)), float(np.nanmin(hov_depths))),
+                y_range=(float(d_edges[-1]), float(d_edges[0])),
                 title=f"ORAS5 {var} Hovmoller{hov_title_suffix} ({region_name})",
                 tools="pan,wheel_zoom,box_zoom,reset,save",
             )
-            p_hov.image(image=[hov_field], x=x0, y=y0, dw=dw, dh=max(dh, 1.0), color_mapper=mapper)
+            hov_src = ColumnDataSource(dict(
+                top=tops, bottom=bots, left=lefts, right=rights, value=flat_vals
+            ))
+            p_hov.quad(
+                top="top", bottom="bottom", left="left", right="right",
+                fill_color={"field": "value", "transform": mapper},
+                line_color=None,
+                source=hov_src,
+            )
             p_hov.xaxis.axis_label = "Time"
             p_hov.yaxis.axis_label = "Depth (m)"
             p_hov.add_layout(
