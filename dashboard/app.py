@@ -230,6 +230,11 @@ def _geo_scatter_plot(
     x_km = x_m / 1000.0
     y_km = y_m / 1000.0
 
+    # Estimate a uniform cell half-size so filled rects tile the domain without gaps.
+    # sqrt(bounding_box_area / n_points) gives the natural cell spacing; add 10% overlap.
+    _bbox_km2 = max(np.nanmax(x_km) - np.nanmin(x_km), 1.0) * max(np.nanmax(y_km) - np.nanmin(y_km), 1.0)
+    cell_km = float((_bbox_km2 / max(len(x_km), 1)) ** 0.5 * 1.1)
+
     if value_range is not None:
         low, high = value_range
     elif symmetric:
@@ -266,7 +271,7 @@ def _geo_scatter_plot(
         x_range=(x_mid - 0.5 * span, x_mid + 0.5 * span),
         y_range=(y_mid - 0.5 * span, y_mid + 0.5 * span),
     )
-    p.scatter("x", "y", source=source, size=4, alpha=0.7, line_alpha=0, color={"field": "val", "transform": mapper})
+    p.rect("x", "y", source=source, width=cell_km, height=cell_km, line_color=None, fill_color={"field": "val", "transform": mapper})
     _add_polar_graticule(p)
     p.add_tools(HoverTool(tooltips=[("lon", "@lon{0.00}"), ("lat", "@lat{0.00}"), (cbar_label, "@val{0.000}")]))
 
