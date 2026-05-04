@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import atexit
 import calendar
 import hashlib
 import re
+import shutil
+import tempfile
 import warnings
 import zipfile
 from functools import lru_cache
@@ -34,8 +37,11 @@ ERA5_DIR = DATA / "era5"
 ORAS5_DIR = DATA / "oras5"
 NSIDC_DIR = DATA / "nsidc"
 PROCESSED_DIR = DATA / "processed"
-ORAS5_CACHE_DIR = PROCESSED_DIR / "oras5_cache"
 HOVMOLLER_CACHE_DIR = PROCESSED_DIR / "hovmoller_cache"
+
+# Keep extracted ORAS5 members only for the current app process (no persistent duplicate files).
+ORAS5_TEMP_DIR = Path(tempfile.mkdtemp(prefix="ocean_sea_ice_oras5_"))
+atexit.register(lambda: shutil.rmtree(ORAS5_TEMP_DIR, ignore_errors=True))
 
 cfg = load_config(ROOT / "config" / "datasets.yaml")
 BASELINE_START = int(cfg["climatology"]["baseline_start"])
@@ -432,8 +438,7 @@ def _oras5_surface_climatology(month: int, variable: str = "votemper") -> tuple[
 
 
 def _extract_oras5_member(archive: Path, prefix: str) -> Path | None:
-    ORAS5_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    stem_cache = ORAS5_CACHE_DIR / archive.stem
+    stem_cache = ORAS5_TEMP_DIR / archive.stem
     stem_cache.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as zf:
         member = next((nm for nm in zf.namelist() if nm.startswith(prefix) and nm.endswith(".nc")), None)
