@@ -136,7 +136,7 @@ python scripts/download_ecmwf.py --dataset era5 --product monthly --start 202401
 python scripts/download_ecmwf.py --dataset oras5 --product monthly
 ```
 
-4. Run pipeline helper (download + lightweight preprocessing):
+4. Run pipeline helper (lightweight preprocessing + Hovmoller cache precompute):
 
 ```bash
 python scripts/run_pipeline.py
