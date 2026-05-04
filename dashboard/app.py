@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import panel as pn
+from pyproj import Transformer
 import xarray as xr
 from bokeh.models import ColumnDataSource, HoverTool, LinearColorMapper
 from bokeh.palettes import Turbo256
@@ -61,9 +62,10 @@ def _line_plot(x, y, title: str, x_label: str, y_label: str, x_datetime: bool = 
     return p
 
 
-def _geo_scatter_plot(lon, lat, val, title: str, cbar_label: str):
+def _geo_scatter_plot(lon, lat, val, title: str, cbar_label: str, apply_lat_cutoff: bool = True):
     finite = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(val)
-    finite &= lat <= LAT_CUTOFF
+    if apply_lat_cutoff:
+        finite &= lat <= LAT_CUTOFF
     if finite.sum() == 0:
         return _line_plot([], [], f"{title} (no valid data)", "Longitude", "Latitude", x_datetime=False)
 
@@ -376,14 +378,15 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             return _empty_msg(f"No NSIDC SIC file for {year}-{month:02d}.")
 
         sic = ds["cdr_seaice_conc_monthly"].isel(time=0).values
-        lat = ds["y"].values if "lat" not in ds.coords else ds["lat"].values
-        # G02202 file stores x/y dimensions with projected grid; use index axes for now if lon/lat absent.
+        # G02202 monthly files are in polar stereographic projected x/y coordinates.
         if "longitude" in ds.variables and "latitude" in ds.variables:
             lon2d = ds["longitude"].values
             lat2d = ds["latitude"].values
         else:
-            xx, yy = np.meshgrid(np.arange(sic.shape[1]), np.arange(sic.shape[0]))
-            lon2d, lat2d = xx.astype(float), yy.astype(float)
+            xx, yy = np.meshgrid(ds["x"].values, ds["y"].values)
+            # EPSG:3412 (NSIDC SH polar stereographic) -> EPSG:4326
+            transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
+            lon2d, lat2d = transformer.transform(xx, yy)
 
         clim = _sic_climatology(month)
         if clim is not None:
@@ -391,8 +394,22 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
         else:
             anom = np.full_like(sic, np.nan)
 
-        p_sic = _geo_scatter_plot(_to_lon180(lon2d.ravel()), lat2d.ravel(), sic.ravel(), f"SIC {_month_name(month)} {year}", "fraction")
-        p_anom = _geo_scatter_plot(_to_lon180(lon2d.ravel()), lat2d.ravel(), anom.ravel(), f"SIC anomaly {_month_name(month)} {year}", "fraction")
+        p_sic = _geo_scatter_plot(
+            _to_lon180(lon2d.ravel()),
+            lat2d.ravel(),
+            sic.ravel(),
+            f"SIC {_month_name(month)} {year}",
+            "fraction",
+            apply_lat_cutoff=True,
+        )
+        p_anom = _geo_scatter_plot(
+            _to_lon180(lon2d.ravel()),
+            lat2d.ravel(),
+            anom.ravel(),
+            f"SIC anomaly {_month_name(month)} {year}",
+            "fraction",
+            apply_lat_cutoff=True,
+        )
         ds.close()
         return pn.Column(pn.Row(p_sic, p_anom))
 
