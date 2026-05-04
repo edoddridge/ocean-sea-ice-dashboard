@@ -688,12 +688,11 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             hov_palette = _sample_cmocean("haline")
 
         reg_mask = _regional_mask(lat2d, lon2d, region_name)
-        map_vals = np.where(reg_mask, values, np.nan)
 
         p_map = _geo_scatter_plot(
             _to_lon180(lon2d.ravel()),
             lat2d.ravel(),
-            map_vals.ravel(),
+            values.ravel(),
             f"ORAS5 {var} surface {_month_name(month)} {year} ({region_name})",
             label,
         )
