@@ -207,15 +207,16 @@ def _geo_scatter_plot(
     lon = lon[finite]
     lat = lat[finite]
     val = val[finite]
-    x_m, y_m = _LL_TO_PS.transform(lon, lat)
 
-    # Decimate dense grids for browser performance.
-    stride = max(1, int(np.sqrt(len(val) / 15000)))
+    # Decimate before projection to avoid transforming very large arrays.
+    target_points = 9000
+    stride = max(1, int(np.sqrt(len(val) / target_points)))
     lon = lon[::stride]
     lat = lat[::stride]
-    x_km = (x_m[::stride]) / 1000.0
-    y_km = (y_m[::stride]) / 1000.0
     val = val[::stride]
+    x_m, y_m = _LL_TO_PS.transform(lon, lat)
+    x_km = x_m / 1000.0
+    y_km = y_m / 1000.0
 
     if value_range is not None:
         low, high = value_range
@@ -913,6 +914,10 @@ def build_dashboard() -> pn.template.FastListTemplate:
     year_w = pn.widgets.IntSlider(name="Year", start=y_min, end=y_max, value=default_y, step=1)
     month_w = pn.widgets.IntSlider(name="Month", start=1, end=12, value=default_m, step=1)
 
+    # Use throttled slider values so expensive plots only refresh after drag release.
+    year_binding = year_w.param.value_throttled
+    month_binding = month_w.param.value_throttled
+
     sidebar = pn.Column(
         "## Controls",
         year_w,
@@ -928,12 +933,12 @@ def build_dashboard() -> pn.template.FastListTemplate:
     )
 
     tabs = pn.Tabs(
-        ("Overview", _overview_tab(year_w, month_w)),
+        ("Overview", _overview_tab(year_binding, month_binding)),
         ("Sea Ice", _sea_ice_tab()),
-        ("Atmosphere", _atmosphere_tab(year_w, month_w)),
-        ("SIC Maps", _sic_tab(year_w, month_w)),
-        ("Ocean", _ocean_tab(year_w, month_w)),
-        ("Coupled", _coupled_tab(year_w, month_w)),
+        ("Atmosphere", _atmosphere_tab(year_binding, month_binding)),
+        ("SIC Maps", _sic_tab(year_binding, month_binding)),
+        ("Ocean", _ocean_tab(year_binding, month_binding)),
+        ("Coupled", _coupled_tab(year_binding, month_binding)),
         ("Data & QA", _data_qa_tab()),
         dynamic=True,
     )
