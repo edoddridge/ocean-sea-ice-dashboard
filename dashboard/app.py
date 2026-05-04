@@ -123,6 +123,53 @@ def _add_polar_graticule(p):
         p.line(x_m / 1000.0, y_m / 1000.0, line_color=line_color, line_alpha=0.35, line_width=1)
 
 
+def _plot_lonlat_line(
+    p,
+    lon_vals: np.ndarray,
+    lat_vals: np.ndarray,
+    color: str = "#F4D35E",
+    width: int = 3,
+    alpha: float = 0.95,
+):
+    x_m, y_m = _LL_TO_PS.transform(lon_vals, lat_vals)
+    p.line(x_m / 1000.0, y_m / 1000.0, line_color=color, line_width=width, line_alpha=alpha)
+
+
+def _add_region_outline(p, region_name: str) -> None:
+    spec = REGION_OPTIONS.get(region_name)
+    if spec is None:
+        return
+
+    lat_max = float(spec["lat_max"])
+    lon_min = float(spec["lon_min"])
+    lon_max = float(spec["lon_max"])
+
+    if lon_min <= -180.0 and lon_max >= 180.0:
+        # Circumpolar: draw only the northern boundary latitude ring.
+        lon_ring = np.linspace(-180.0, 180.0, 720)
+        lat_ring = np.full_like(lon_ring, lat_max)
+        _plot_lonlat_line(p, lon_ring, lat_ring)
+        return
+
+    lat_mer = np.linspace(-89.5, lat_max, 220)
+
+    if lon_min <= lon_max:
+        lon_top = np.linspace(lon_min, lon_max, 360)
+        lat_top = np.full_like(lon_top, lat_max)
+        _plot_lonlat_line(p, lon_top, lat_top)
+        _plot_lonlat_line(p, np.full_like(lat_mer, lon_min), lat_mer)
+        _plot_lonlat_line(p, np.full_like(lat_mer, lon_max), lat_mer)
+        return
+
+    # Dateline-wrapping sector: split top boundary into two segments.
+    lon_top_a = np.linspace(lon_min, 180.0, 220)
+    lon_top_b = np.linspace(-180.0, lon_max, 220)
+    _plot_lonlat_line(p, lon_top_a, np.full_like(lon_top_a, lat_max))
+    _plot_lonlat_line(p, lon_top_b, np.full_like(lon_top_b, lat_max))
+    _plot_lonlat_line(p, np.full_like(lat_mer, lon_min), lat_mer)
+    _plot_lonlat_line(p, np.full_like(lat_mer, lon_max), lat_mer)
+
+
 def _line_plot(x, y, title: str, x_label: str, y_label: str, x_datetime: bool = True):
     p = figure(
         height=320,
@@ -649,6 +696,7 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             f"ORAS5 {var} surface {_month_name(month)} {year} ({region_name})",
             label,
         )
+        _add_region_outline(p_map, region_name)
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
