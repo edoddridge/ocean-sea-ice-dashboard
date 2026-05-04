@@ -43,6 +43,15 @@ LAT_CUTOFF = float(cfg["project"]["region"]["north_boundary_latitude"])
 # Geographic <-> projected transforms used for Antarctica-centred map views.
 _LL_TO_PS = Transformer.from_crs("EPSG:4326", "EPSG:3031", always_xy=True)
 
+REGION_OPTIONS: dict[str, dict[str, float]] = {
+    f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S": {"lat_max": LAT_CUTOFF, "lon_min": -180.0, "lon_max": 180.0},
+    "Weddell Sea": {"lat_max": -50.0, "lon_min": -60.0, "lon_max": 20.0},
+    "Indian Sector": {"lat_max": -50.0, "lon_min": 20.0, "lon_max": 90.0},
+    "Pacific Sector": {"lat_max": -50.0, "lon_min": 90.0, "lon_max": 160.0},
+    "Ross Sea": {"lat_max": -50.0, "lon_min": 160.0, "lon_max": -130.0},
+    "Amundsen-Bellingshausen": {"lat_max": -50.0, "lon_min": -130.0, "lon_max": -60.0},
+}
+
 
 def _month_name(month: int) -> str:
     return calendar.month_abbr[int(month)]
@@ -56,6 +65,21 @@ def _to_lon180(lon: np.ndarray) -> np.ndarray:
 
 def _empty_msg(msg: str) -> pn.pane.Markdown:
     return pn.pane.Markdown(f"**{msg}**")
+
+
+def _regional_mask(lat2d: np.ndarray, lon2d: np.ndarray, region_name: str) -> np.ndarray:
+    spec = REGION_OPTIONS.get(region_name, REGION_OPTIONS[f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S"])
+    lon = _to_lon180(lon2d)
+
+    lat_ok = lat2d <= spec["lat_max"]
+    lon_min = spec["lon_min"]
+    lon_max = spec["lon_max"]
+    if lon_min <= lon_max:
+        lon_ok = (lon >= lon_min) & (lon <= lon_max)
+    else:
+        # Dateline-wrapping sector.
+        lon_ok = (lon >= lon_min) | (lon <= lon_max)
+    return lat_ok & lon_ok
 
 
 def _sample_cmocean(name: str, n: int = 256, prefer_light_high: bool = False) -> list[str]:
@@ -364,6 +388,40 @@ def _oras5_open(year: int, month: int, variable: str) -> xr.Dataset | None:
     return xr.open_dataset(nc_path)
 
 
+@lru_cache(maxsize=10)
+def _oras5_hovmoller_data(variable: str, region_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    times: list[np.datetime64] = []
+    profiles: list[np.ndarray] = []
+    depths: np.ndarray | None = None
+
+    for (year, month) in sorted(_list_oras5_archives().keys()):
+        ds = _oras5_open(year, month, variable)
+        if ds is None:
+            continue
+
+        da = ds[variable].isel(time_counter=0)
+        lat2d = ds["nav_lat"].values
+        lon2d = ds["nav_lon"].values
+        mask = _regional_mask(lat2d, lon2d, region_name)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            prof = da.where(mask).mean(dim=("x", "y"), skipna=True)
+
+        if depths is None:
+            depths = prof["deptht"].values
+
+        profiles.append(np.asarray(prof.values, dtype=float))
+        times.append(np.datetime64(pd.Timestamp(year=year, month=month, day=1)))
+        ds.close()
+
+    if not profiles or depths is None:
+        return None
+
+    arr = np.stack(profiles, axis=0).T  # (depth, time)
+    return np.array(times), np.asarray(depths, dtype=float), arr
+
+
 def _overview_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     def _build(year: int, month: int):
         sie_daily = _load_sie_daily()
@@ -561,8 +619,9 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
 def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     var_w = pn.widgets.Select(name="ORAS5 variable", options={"Temperature": "votemper", "Salinity": "vosaline"}, value="votemper")
+    region_w = pn.widgets.Select(name="Region", options=list(REGION_OPTIONS.keys()), value=f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S")
 
-    def _build(year: int, month: int, var: str):
+    def _build(year: int, month: int, var: str, region_name: str):
         ds = _oras5_open(year, month, var)
         if ds is None:
             return _empty_msg(f"No ORAS5 archive/member for {year}-{month:02d} ({var}).")
@@ -575,26 +634,88 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
         if var == "votemper":
             label = "°C"
+            hov_palette = _sample_cmocean("thermal")
         else:
             label = "PSU"
+            hov_palette = _sample_cmocean("haline")
 
-        p_map = _geo_scatter_plot(_to_lon180(lon2d.ravel()), lat2d.ravel(), values.ravel(), f"ORAS5 {var} surface {_month_name(month)} {year}", label)
+        reg_mask = _regional_mask(lat2d, lon2d, region_name)
+        map_vals = np.where(reg_mask, values, np.nan)
 
-        mask = ds["nav_lat"] <= LAT_CUTOFF
+        p_map = _geo_scatter_plot(
+            _to_lon180(lon2d.ravel()),
+            lat2d.ravel(),
+            map_vals.ravel(),
+            f"ORAS5 {var} surface {_month_name(month)} {year} ({region_name})",
+            label,
+        )
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            profile = da.isel(time_counter=0).where(mask).mean(dim=("x", "y"), skipna=True)
+            profile = da.isel(time_counter=0).where(reg_mask).mean(dim=("x", "y"), skipna=True)
 
-        p_profile = figure(height=420, sizing_mode="stretch_width", title=f"ORAS5 {var} vertical profile (south of {abs(LAT_CUTOFF):.0f}S)", tools="pan,wheel_zoom,box_zoom,reset,save")
+        p_profile = figure(
+            height=420,
+            sizing_mode="stretch_width",
+            title=f"ORAS5 {var} vertical profile ({region_name})",
+            tools="pan,wheel_zoom,box_zoom,reset,save",
+        )
         p_profile.line(profile.values, profile["deptht"].values, line_width=2)
         p_profile.y_range.flipped = True
         p_profile.xaxis.axis_label = label
         p_profile.yaxis.axis_label = "Depth (m)"
 
-        ds.close()
-        return pn.Column(pn.Row(var_w), pn.Row(p_map, p_profile))
+        hov = _oras5_hovmoller_data(var, region_name)
+        if hov is None:
+            p_hov = _empty_msg(f"No Hovmoller data available for {region_name} ({var}).")
+        else:
+            hov_times, hov_depths, hov_vals = hov
+            valid = np.isfinite(hov_vals)
+            if np.any(valid):
+                vmin = float(np.nanpercentile(hov_vals, 2))
+                vmax = float(np.nanpercentile(hov_vals, 98))
+            else:
+                vmin, vmax = 0.0, 1.0
+            if not np.isfinite(vmin) or not np.isfinite(vmax) or np.isclose(vmin, vmax):
+                vmin, vmax = float(np.nanmin(hov_vals)), float(np.nanmax(hov_vals))
 
-    return pn.bind(_build, year=year_w, month=month_w, var=var_w)
+            mapper = LinearColorMapper(palette=hov_palette, low=vmin, high=vmax)
+            t_ms = hov_times.astype("datetime64[ms]").astype(np.int64)
+            x0 = float(t_ms[0])
+            if len(t_ms) > 1:
+                dt = float(np.nanmedian(np.diff(t_ms)))
+            else:
+                dt = 30.0 * 24.0 * 3600.0 * 1000.0
+            dw = float((t_ms[-1] - t_ms[0]) + dt)
+
+            y0 = float(np.nanmin(hov_depths))
+            dh = float(np.nanmax(hov_depths) - np.nanmin(hov_depths))
+
+            p_hov = figure(
+                height=420,
+                sizing_mode="stretch_width",
+                x_axis_type="datetime",
+                y_range=(float(np.nanmax(hov_depths)), float(np.nanmin(hov_depths))),
+                title=f"ORAS5 {var} Hovmoller ({region_name})",
+                tools="pan,wheel_zoom,box_zoom,reset,save",
+            )
+            p_hov.image(image=[hov_vals], x=x0, y=y0, dw=dw, dh=max(dh, 1.0), color_mapper=mapper)
+            p_hov.xaxis.axis_label = "Time"
+            p_hov.yaxis.axis_label = "Depth (m)"
+            p_hov.add_layout(
+                ColorBar(
+                    color_mapper=mapper,
+                    ticker=BasicTicker(desired_num_ticks=6),
+                    formatter=PrintfTickFormatter(format="%.2f"),
+                    title=label,
+                ),
+                "right",
+            )
+
+        ds.close()
+        return pn.Column(pn.Row(var_w, region_w), pn.Row(p_map, p_profile), pn.Row(p_hov))
+
+    return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w)
 
 
 def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
