@@ -667,8 +667,9 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     var_w = pn.widgets.Select(name="ORAS5 variable", options={"Temperature": "votemper", "Salinity": "vosaline"}, value="votemper")
     region_w = pn.widgets.Select(name="Region", options=list(REGION_OPTIONS.keys()), value=f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S")
+    hov_mode_w = pn.widgets.RadioButtonGroup(name="Hovmoller", options=["Absolute", "Monthly anomaly"], value="Absolute")
 
-    def _build(year: int, month: int, var: str, region_name: str):
+    def _build(year: int, month: int, var: str, region_name: str, hov_mode: str):
         ds = _oras5_open(year, month, var)
         if ds is None:
             return _empty_msg(f"No ORAS5 archive/member for {year}-{month:02d} ({var}).")
@@ -718,14 +719,37 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             p_hov = _empty_msg(f"No Hovmoller data available for {region_name} ({var}).")
         else:
             hov_times, hov_depths, hov_vals = hov
-            valid = np.isfinite(hov_vals)
+            hov_field = hov_vals.copy()
+            hov_label = label
+            hov_title_suffix = ""
+
+            if hov_mode == "Monthly anomaly":
+                month_index = pd.DatetimeIndex(hov_times.astype("datetime64[ns]")).month
+                hov_anom = hov_vals.copy()
+                for m in range(1, 13):
+                    idx = month_index == m
+                    if np.any(idx):
+                        clim_m = np.nanmean(hov_vals[:, idx], axis=1, keepdims=True)
+                        hov_anom[:, idx] = hov_vals[:, idx] - clim_m
+                hov_field = hov_anom
+                hov_label = f"{label} anomaly"
+                hov_title_suffix = " anomaly"
+
+            valid = np.isfinite(hov_field)
             if np.any(valid):
-                vmin = float(np.nanpercentile(hov_vals, 2))
-                vmax = float(np.nanpercentile(hov_vals, 98))
+                if hov_mode == "Monthly anomaly":
+                    lim = float(np.nanpercentile(np.abs(hov_field), 98))
+                    lim = max(lim, 1e-6)
+                    vmin, vmax = -lim, lim
+                else:
+                    vmin = float(np.nanpercentile(hov_field, 2))
+                    vmax = float(np.nanpercentile(hov_field, 98))
             else:
                 vmin, vmax = 0.0, 1.0
             if not np.isfinite(vmin) or not np.isfinite(vmax) or np.isclose(vmin, vmax):
-                vmin, vmax = float(np.nanmin(hov_vals)), float(np.nanmax(hov_vals))
+                vmin, vmax = float(np.nanmin(hov_field)), float(np.nanmax(hov_field))
+            if hov_mode == "Monthly anomaly":
+                hov_palette = PALETTE_RED_BLUE
 
             mapper = LinearColorMapper(palette=hov_palette, low=vmin, high=vmax)
             t_ms = hov_times.astype("datetime64[ms]").astype(np.int64)
@@ -744,10 +768,10 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
                 sizing_mode="stretch_width",
                 x_axis_type="datetime",
                 y_range=(float(np.nanmax(hov_depths)), float(np.nanmin(hov_depths))),
-                title=f"ORAS5 {var} Hovmoller ({region_name})",
+                title=f"ORAS5 {var} Hovmoller{hov_title_suffix} ({region_name})",
                 tools="pan,wheel_zoom,box_zoom,reset,save",
             )
-            p_hov.image(image=[hov_vals], x=x0, y=y0, dw=dw, dh=max(dh, 1.0), color_mapper=mapper)
+            p_hov.image(image=[hov_field], x=x0, y=y0, dw=dw, dh=max(dh, 1.0), color_mapper=mapper)
             p_hov.xaxis.axis_label = "Time"
             p_hov.yaxis.axis_label = "Depth (m)"
             p_hov.add_layout(
@@ -755,15 +779,15 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
                     color_mapper=mapper,
                     ticker=BasicTicker(desired_num_ticks=6),
                     formatter=PrintfTickFormatter(format="%.2f"),
-                    title=label,
+                    title=hov_label,
                 ),
                 "right",
             )
 
         ds.close()
-        return pn.Column(pn.Row(var_w, region_w), pn.Row(p_map, p_profile), pn.Row(p_hov))
+        return pn.Column(pn.Row(var_w, region_w, hov_mode_w), pn.Row(p_map, p_profile), pn.Row(p_hov))
 
-    return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w)
+    return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w, hov_mode=hov_mode_w)
 
 
 def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
