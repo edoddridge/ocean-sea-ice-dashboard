@@ -221,6 +221,24 @@ def _palette_to_cmap(palette: list[str] | None):
     return ListedColormap(palette)
 
 
+def _nice_contour_levels(values: np.ndarray, symmetric: bool = False, n_levels: int = 9) -> np.ndarray:
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return np.array([])
+
+    if symmetric:
+        lim = float(np.nanpercentile(np.abs(finite), 98))
+        lim = max(lim, 1e-6)
+        return np.linspace(-lim, lim, n_levels)
+
+    vmin = float(np.nanpercentile(finite, 2))
+    vmax = float(np.nanpercentile(finite, 98))
+    if not np.isfinite(vmin) or not np.isfinite(vmax) or np.isclose(vmin, vmax):
+        vmin = float(np.nanmin(finite))
+        vmax = float(np.nanmax(finite))
+    return np.linspace(vmin, vmax, n_levels)
+
+
 def _geo_cartopy_plot(
     lon2d: np.ndarray,
     lat2d: np.ndarray,
@@ -233,6 +251,9 @@ def _geo_cartopy_plot(
     value_range: tuple[float, float] | None = None,
     mask_below: float | None = None,
     region_name: str | None = None,
+    contour2d: np.ndarray | None = None,
+    contour_levels: np.ndarray | None = None,
+    contour_label: str | None = None,
 ):
     finite = np.isfinite(lon2d) & np.isfinite(lat2d) & np.isfinite(val2d)
     if apply_lat_cutoff:
@@ -277,13 +298,84 @@ def _geo_cartopy_plot(
         zorder=2,
     )
     _zoom_to_data(ax, lon2d, lat2d, finite)
+
+    if contour2d is not None:
+        contour_vals = np.where(finite, contour2d, np.nan)
+        levels = contour_levels if contour_levels is not None else _nice_contour_levels(contour_vals)
+        if levels.size > 0:
+            cs = ax.contour(
+                lon2d,
+                lat2d,
+                contour_vals,
+                levels=levels,
+                colors="black",
+                linewidths=0.8,
+                alpha=0.75,
+                transform=ccrs.PlateCarree(),
+                zorder=5,
+            )
+            ax.clabel(cs, inline=True, fontsize=7, fmt="%.1f")
+
     if region_name is not None:
         _add_region_outline(ax, region_name)
     ax.set_title(title)
 
     cbar = fig.colorbar(mesh, ax=ax, orientation="vertical", fraction=0.045, pad=0.02)
     cbar.set_label(cbar_label)
+    if contour_label is not None:
+        ax.text(
+            0.01,
+            0.01,
+            contour_label,
+            transform=ax.transAxes,
+            fontsize=8,
+            color="black",
+            bbox={"facecolor": "white", "alpha": 0.65, "edgecolor": "none", "pad": 2.0},
+        )
     return pn.pane.Matplotlib(fig, tight=True, sizing_mode="stretch_width")
+
+
+@lru_cache(maxsize=64)
+def _era5_monthly_climatology(month: int, variable: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    fields = []
+    lon2d = None
+    lat2d = None
+
+    for (yy, mm), fp in sorted(_list_era5_files().items()):
+        if mm != month:
+            continue
+        if yy < BASELINE_START or yy > BASELINE_END:
+            continue
+        ds = xr.open_dataset(fp)
+        lat_name = "latitude" if "latitude" in ds.coords else "lat"
+        lon_name = "longitude" if "longitude" in ds.coords else "lon"
+        if lon2d is None or lat2d is None:
+            lon2d, lat2d = np.meshgrid(ds[lon_name].values, ds[lat_name].values)
+
+        field = ds[variable].isel(valid_time=0 if "valid_time" in ds[variable].dims else 0).values
+        fields.append(field)
+        ds.close()
+
+    if not fields:
+        # Fallback to all available years if requested baseline has no matching files.
+        for (yy, mm), fp in sorted(_list_era5_files().items()):
+            if mm != month:
+                continue
+            ds = xr.open_dataset(fp)
+            lat_name = "latitude" if "latitude" in ds.coords else "lat"
+            lon_name = "longitude" if "longitude" in ds.coords else "lon"
+            if lon2d is None or lat2d is None:
+                lon2d, lat2d = np.meshgrid(ds[lon_name].values, ds[lat_name].values)
+
+            field = ds[variable].isel(valid_time=0 if "valid_time" in ds[variable].dims else 0).values
+            fields.append(field)
+            ds.close()
+
+    if not fields or lon2d is None or lat2d is None:
+        return None
+
+    clim = np.nanmean(np.stack(fields, axis=0), axis=0)
+    return lon2d, lat2d, clim
 
 
 @lru_cache(maxsize=1)
@@ -617,8 +709,9 @@ def _sea_ice_tab():
 
 def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     var_w = pn.widgets.Select(name="ERA5 variable", options=["msl", "u10", "v10", "t2m"], value="t2m")
+    mode_w = pn.widgets.RadioButtonGroup(name="Map", options=["Absolute", "Monthly anomaly"], value="Absolute")
 
-    def _build(year: int, month: int, var: str):
+    def _build(year: int, month: int, var: str, mode: str):
         ds = _era5_open(year, month)
         if ds is None:
             return _empty_msg(f"No ERA5 file for {year}-{month:02d}.")
@@ -626,28 +719,54 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
         lat_name = "latitude" if "latitude" in ds.coords else "lat"
         lon_name = "longitude" if "longitude" in ds.coords else "lon"
         field = ds[var].isel(valid_time=0 if "valid_time" in ds[var].dims else 0)
+        msl_field = ds["msl"].isel(valid_time=0 if "valid_time" in ds["msl"].dims else 0)
 
         vals = field.values.copy()
+        msl_vals = msl_field.values.copy()
+
+        if mode == "Monthly anomaly":
+            clim_var = _era5_monthly_climatology(month, var)
+            clim_msl = _era5_monthly_climatology(month, "msl")
+            if clim_var is not None:
+                vals = vals - clim_var[2]
+            if clim_msl is not None:
+                msl_vals = msl_vals - clim_msl[2]
+
         if var == "msl":
             vals = vals / 100.0
-            label = "hPa"
+            label = "hPa" if mode == "Absolute" else "hPa anomaly"
         elif var == "t2m":
             vals = vals - 273.15
-            label = "°C"
+            label = "°C" if mode == "Absolute" else "°C anomaly"
         else:
-            label = "m s^-1"
+            label = "m s^-1" if mode == "Absolute" else "m s^-1 anomaly"
+
+        msl_hpa = msl_vals / 100.0
 
         lon2d, lat2d = np.meshgrid(ds[lon_name].values, ds[lat_name].values)
-        map_palette = PALETTE_RED_BLUE if var in {"u10", "v10"} else None
-        map_symmetric = var in {"u10", "v10"}
+        map_palette = PALETTE_RED_BLUE if (var in {"u10", "v10"} or mode == "Monthly anomaly") else None
+        map_symmetric = (var in {"u10", "v10"}) or (mode == "Monthly anomaly")
+
+        contour2d = None
+        contour_levels = None
+        contour_label = None
+        if var in {"t2m", "u10", "v10"}:
+            contour2d = msl_hpa
+            contour_levels = _nice_contour_levels(msl_hpa, symmetric=(mode == "Monthly anomaly"), n_levels=9)
+            contour_label = "MSLP (hPa)" if mode == "Absolute" else "MSLP anomaly (hPa)"
+
+        title_suffix = "" if mode == "Absolute" else " anomaly"
         p_map = _geo_cartopy_plot(
             _to_lon180(lon2d),
             lat2d,
             vals,
-            f"ERA5 {_month_name(month)} {year}: {var}",
+            f"ERA5 {_month_name(month)} {year}: {var}{title_suffix}",
             label,
             palette=map_palette,
             symmetric=map_symmetric,
+            contour2d=contour2d,
+            contour_levels=contour_levels,
+            contour_label=contour_label,
         )
 
         idx = _era5_area_index()
@@ -674,9 +793,9 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
             p_corr.yaxis.axis_label = f"{var} anomaly"
 
         ds.close()
-        return pn.Column(pn.Row(var_w), pn.Row(p_map), pn.Row(p_idx, p_corr))
+        return pn.Column(pn.Row(var_w, mode_w), pn.Row(p_map), pn.Row(p_idx, p_corr))
 
-    return pn.bind(_build, year=year_w, month=month_w, var=var_w)
+    return pn.bind(_build, year=year_w, month=month_w, var=var_w, mode=mode_w)
 
 
 def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
