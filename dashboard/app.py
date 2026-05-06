@@ -1154,7 +1154,181 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
     return pn.bind(_build, year=year_w, month=month_w, var=var_w, region_name=region_w, hov_mode=hov_mode_w, hov_shallow=hov_shallow_w)
 
 
+def _coupled_cartopy_plot(year: int, month: int, mode: str):
+    """Single map: SST pcolormesh + SIC ice-edge/anomaly contours + MSLP contours."""
+    # --- Load SST (ORAS5 surface) ---
+    ds_oras = _oras5_open(year, month, "votemper")
+    sst_lon2d = sst_lat2d = sst_vals = None
+    if ds_oras is not None:
+        sst_lon2d = _to_lon180(ds_oras["nav_lon"].values)
+        sst_lat2d = ds_oras["nav_lat"].values
+        sst_vals = ds_oras["votemper"].isel(time_counter=0, deptht=0).values
+        if mode == "Monthly anomaly":
+            clim_ocean = _oras5_surface_climatology(month, "votemper")
+            if clim_ocean is not None:
+                sst_vals = sst_vals - clim_ocean[2]
+        ds_oras.close()
+
+    # --- Load SIC (NSIDC) ---
+    ds_sic = _sic_open(year, month)
+    sic_lon2d = sic_lat2d = sic_vals = None
+    if ds_sic is not None:
+        sic_raw = ds_sic["cdr_seaice_conc_monthly"].isel(time=0).values
+        if "longitude" in ds_sic.variables and "latitude" in ds_sic.variables:
+            sic_lon2d = _to_lon180(ds_sic["longitude"].values)
+            sic_lat2d = ds_sic["latitude"].values
+        else:
+            xx, yy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
+            transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
+            _sl, _sr = transformer.transform(xx, yy)
+            sic_lon2d = _to_lon180(_sl)
+            sic_lat2d = _sr
+        if mode == "Monthly anomaly":
+            clim_sic = _sic_climatology(month)
+            sic_vals = (sic_raw - clim_sic.values) if clim_sic is not None else np.full_like(sic_raw, np.nan)
+        else:
+            sic_vals = sic_raw
+        ds_sic.close()
+
+    # --- Load MSLP (ERA5) ---
+    ds_era5 = _era5_open(year, month)
+    mslp_lon2d = mslp_lat2d = mslp_vals = None
+    if ds_era5 is not None:
+        era_lat_name = "latitude" if "latitude" in ds_era5.coords else "lat"
+        era_lon_name = "longitude" if "longitude" in ds_era5.coords else "lon"
+        _mlon_raw, _mlat = np.meshgrid(ds_era5[era_lon_name].values, ds_era5[era_lat_name].values)
+        mslp_lon2d = _to_lon180(_mlon_raw)
+        mslp_lat2d = _mlat
+        msl_abs = ds_era5["msl"].isel(valid_time=0 if "valid_time" in ds_era5["msl"].dims else 0).values
+        if mode == "Monthly anomaly":
+            clim_msl = _era5_monthly_climatology(month, "msl")
+            if clim_msl is not None:
+                msl_abs = msl_abs - clim_msl[2]
+        mslp_vals = msl_abs / 100.0
+        ds_era5.close()
+
+    # --- Build figure ---
+    fig, ax = plt.subplots(
+        1, 1, figsize=(8.0, 8.0),
+        subplot_kw={"projection": ccrs.SouthPolarStereo()},
+        constrained_layout=True,
+    )
+    _add_polar_background(ax, show_graticule=False)
+    title_suffix = " anomaly" if mode == "Monthly anomaly" else ""
+    ax.set_title(f"SST{title_suffix} + SIC + MSLP{title_suffix} — {_month_name(month)} {year}")
+
+    mesh = None
+
+    # SST pcolormesh
+    if sst_lon2d is not None and sst_vals is not None:
+        finite_sst = (
+            np.isfinite(sst_lon2d) & np.isfinite(sst_lat2d)
+            & np.isfinite(sst_vals) & (sst_lat2d <= LAT_CUTOFF)
+        )
+        sst_plot = np.where(finite_sst, sst_vals, np.nan)
+        valid_sst = sst_plot[np.isfinite(sst_plot)]
+        if mode == "Monthly anomaly":
+            cmap_sst = _palette_to_cmap(PALETTE_RED_BLUE)
+            lim = float(np.nanpercentile(np.abs(valid_sst), 98)) if valid_sst.size > 0 else 1.0
+            lim = max(lim, 1e-6)
+            vmin_sst, vmax_sst = -lim, lim
+        else:
+            cmap_sst = _palette_to_cmap(_sample_cmocean("thermal"))
+            vmin_sst = float(np.nanpercentile(valid_sst, 2)) if valid_sst.size > 0 else -2.0
+            vmax_sst = float(np.nanpercentile(valid_sst, 98)) if valid_sst.size > 0 else 20.0
+        mesh = ax.pcolormesh(
+            sst_lon2d, sst_lat2d, sst_plot,
+            transform=ccrs.PlateCarree(),
+            cmap=cmap_sst, vmin=vmin_sst, vmax=vmax_sst,
+            shading="auto", zorder=2,
+        )
+        _zoom_to_data(ax, sst_lon2d, sst_lat2d, finite_sst)
+
+    # SIC contour overlay
+    if sic_lon2d is not None and sic_vals is not None:
+        sic_finite = np.isfinite(sic_lon2d) & np.isfinite(sic_lat2d) & np.isfinite(sic_vals)
+        sic_plot = np.where(sic_finite, sic_vals, np.nan)
+        try:
+            if mode == "Absolute":
+                # Ice edge at 15% as a white contour line
+                cs_sic = ax.contour(
+                    sic_lon2d, sic_lat2d, sic_plot,
+                    levels=[0.15],
+                    colors=["white"], linewidths=2.0,
+                    transform=ccrs.PlateCarree(), zorder=6,
+                )
+                ax.clabel(cs_sic, inline=True, fontsize=7, fmt={0.15: "ice edge"})
+            else:
+                # Positive SIC anomaly (more ice) in blue, negative (less ice) in red
+                sic_finite_vals = sic_plot[np.isfinite(sic_plot)]
+                if sic_finite_vals.size > 0:
+                    sic_lim = float(np.nanpercentile(np.abs(sic_finite_vals), 95))
+                    sic_lim = max(sic_lim, 0.05)
+                    for lvls, color, ls in [
+                        ([sic_lim * 0.4, sic_lim * 0.8], "royalblue", "solid"),
+                        ([-sic_lim * 0.8, -sic_lim * 0.4], "tomato", "dashed"),
+                    ]:
+                        ax.contour(
+                            sic_lon2d, sic_lat2d, sic_plot,
+                            levels=lvls, colors=color, linewidths=1.2,
+                            linestyles=ls, alpha=0.85,
+                            transform=ccrs.PlateCarree(), zorder=6,
+                        )
+        except Exception:
+            pass
+
+    # MSLP contours (seam-safe, ERA5 regular grid)
+    if mslp_lon2d is not None and mslp_vals is not None:
+        mslp_mask = (
+            np.isfinite(mslp_lon2d) & np.isfinite(mslp_lat2d)
+            & np.isfinite(mslp_vals) & (mslp_lat2d <= LAT_CUTOFF)
+        )
+        mslp_plot = np.where(mslp_mask, mslp_vals, np.nan)
+        mslp_levels = _nice_contour_levels(
+            mslp_plot,
+            symmetric=(mode == "Monthly anomaly"),
+            n_levels=7,
+            percentile=90.0 if mode == "Monthly anomaly" else 95.0,
+        )
+        if mslp_levels.size > 0:
+            lon1d = np.asarray(mslp_lon2d[0, :], dtype=float)
+            lat1d = np.asarray(mslp_lat2d[:, 0], dtype=float)
+            lon_wrap = np.mod(lon1d, 360.0)
+            order = np.argsort(lon_wrap)
+            try:
+                vals_cyc, lon_cyc = add_cyclic_point(mslp_plot[:, order], coord=lon_wrap[order], axis=1)
+                lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
+                cs = ax.contour(
+                    lon2d_cyc, lat2d_cyc, vals_cyc,
+                    levels=mslp_levels,
+                    colors="black", linewidths=0.8, alpha=0.75,
+                    transform=ccrs.PlateCarree(), zorder=5,
+                )
+                ax.clabel(cs, inline=True, fontsize=7, fmt="%.1f")
+            except Exception:
+                pass
+
+    if mesh is not None:
+        cbar = fig.colorbar(mesh, ax=ax, orientation="vertical", fraction=0.045, pad=0.02)
+        cbar.set_label("SST anomaly (°C)" if mode == "Monthly anomaly" else "SST (°C)")
+
+    if mode == "Absolute":
+        note = "White contour: SIC ice edge (15%) | Black contours: MSLP (hPa)"
+    else:
+        note = "Blue contours: +SIC anomaly | Red dashed: −SIC anomaly | Black: MSLP anomaly (hPa)"
+    ax.text(
+        0.01, 0.01, note,
+        transform=ax.transAxes, fontsize=7.5, color="black",
+        bbox={"facecolor": "white", "alpha": 0.7, "edgecolor": "none", "pad": 2.5},
+    )
+    return pn.pane.Matplotlib(fig, tight=True, sizing_mode="stretch_width")
+
+
 def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
+    mode_w = pn.widgets.RadioButtonGroup(
+        name="Map mode", options=["Absolute", "Monthly anomaly"], value="Absolute"
+    )
+
     sie = _monthly_anomaly(_load_sie_monthly(), "sea_ice_extent_million_km2")
     era = _era5_area_index()
     if sie.empty or era.empty:
@@ -1170,77 +1344,39 @@ def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
     merged = pd.merge(sie[["date", "anomaly"]], era2[["date", "t2m_anom"]], on="date", how="inner")
 
-    p_dual = figure(height=320, sizing_mode="stretch_width", x_axis_type="datetime", title="SIE anomaly and ERA5 t2m anomaly")
-    p_dual.line(merged["date"], merged["anomaly"], line_width=2, color="navy", legend_label="SIE anomaly")
-    p_dual.line(merged["date"], merged["t2m_anom"], line_width=2, color="firebrick", legend_label="t2m anomaly")
+    p_dual = figure(
+        height=320, sizing_mode="stretch_width", x_axis_type="datetime",
+        title="SIE anomaly and ERA5 2m temperature anomaly",
+    )
+    p_dual.line(merged["date"], merged["anomaly"], line_width=2, color="navy", legend_label="SIE anomaly (million km²)")
+    p_dual.line(merged["date"], merged["t2m_anom"], line_width=2, color="firebrick", legend_label="t2m anomaly (°C)")
     p_dual.legend.click_policy = "hide"
+    p_dual.xaxis.axis_label = "Date"
 
-    p_scatter = figure(height=320, sizing_mode="stretch_width", title="SIE anomaly vs ERA5 t2m anomaly", tools="pan,wheel_zoom,box_zoom,reset,save")
+    p_scatter = figure(
+        height=320, sizing_mode="stretch_width",
+        title="SIE anomaly vs ERA5 t2m anomaly",
+        tools="pan,wheel_zoom,box_zoom,reset,save",
+    )
     p_scatter.scatter(merged["anomaly"], merged["t2m_anom"], size=7, alpha=0.6)
     p_scatter.xaxis.axis_label = "SIE anomaly (million km²)"
     p_scatter.yaxis.axis_label = "t2m anomaly (°C)"
 
-    def _coupled_maps(year: int, month: int):
-        # SST anomaly (ORAS5 surface temperature relative to month climatology)
-        ds_oras = _oras5_open(year, month, "votemper")
-        oras_clim = _oras5_surface_climatology(month, "votemper")
-        if ds_oras is not None and oras_clim is not None:
-            lon2d_o = ds_oras["nav_lon"].values
-            lat2d_o = ds_oras["nav_lat"].values
-            sst = ds_oras["votemper"].isel(time_counter=0, deptht=0).values
-            _, _, sst_clim = oras_clim
-            sst_anom = sst - sst_clim
-            p_sst_anom = _geo_cartopy_plot(
-                _to_lon180(lon2d_o),
-                lat2d_o,
-                sst_anom,
-                f"SST anomaly {_month_name(month)} {year}",
-                "°C",
-                apply_lat_cutoff=True,
-                palette=PALETTE_SST_ANOM,
-                symmetric=True,
-            )
-            ds_oras.close()
-        else:
-            if ds_oras is not None:
-                ds_oras.close()
-            p_sst_anom = _empty_msg(f"No ORAS5 SST anomaly data for {year}-{month:02d}.")
+    region_info = pn.pane.Markdown(
+        f"ERA5 2m temperature and SIE averaged over: **circumpolar south of {abs(LAT_CUTOFF):.0f}°S** "
+        f"(anomaly baseline: **{BASELINE_START}–{BASELINE_END}**)"
+    )
 
-        # SIC anomaly (NSIDC concentration relative to month climatology)
-        ds_sic = _sic_open(year, month)
-        sic_clim = _sic_climatology(month)
-        if ds_sic is not None and sic_clim is not None:
-            sic = ds_sic["cdr_seaice_conc_monthly"].isel(time=0).values
-            if "longitude" in ds_sic.variables and "latitude" in ds_sic.variables:
-                lon2d_s = ds_sic["longitude"].values
-                lat2d_s = ds_sic["latitude"].values
-            else:
-                xx, yy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
-                transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
-                lon2d_s, lat2d_s = transformer.transform(xx, yy)
+    def _build(year: int, month: int, mode: str):
+        p_map = _coupled_cartopy_plot(year, month, mode)
+        return pn.Column(
+            pn.Row(mode_w),
+            region_info,
+            pn.Row(p_map),
+            pn.Row(p_dual, p_scatter),
+        )
 
-            sic_anom = sic - sic_clim.values
-            p_sic_anom = _geo_cartopy_plot(
-                _to_lon180(lon2d_s),
-                lat2d_s,
-                sic_anom,
-                f"SIC anomaly {_month_name(month)} {year}",
-                "fraction",
-                apply_lat_cutoff=True,
-                palette=PALETTE_SIC_ANOM,
-                symmetric=True,
-            )
-            ds_sic.close()
-        else:
-            if ds_sic is not None:
-                ds_sic.close()
-            p_sic_anom = _empty_msg(f"No SIC anomaly data for {year}-{month:02d}.")
-
-        return pn.Row(p_sst_anom, p_sic_anom)
-
-    coupled_maps = pn.bind(_coupled_maps, year=year_w, month=month_w)
-
-    return pn.Column(pn.Row(p_dual, p_scatter), coupled_maps)
+    return pn.bind(_build, year=year_w, month=month_w, mode=mode_w)
 
 
 def _data_qa_tab():
