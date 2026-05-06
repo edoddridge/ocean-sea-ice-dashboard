@@ -227,7 +227,7 @@ def _nice_contour_levels(values: np.ndarray, symmetric: bool = False, n_levels: 
         return np.array([])
 
     if symmetric:
-        lim = float(np.nanpercentile(np.abs(finite), 98))
+        lim = float(np.nanpercentile(np.abs(finite), 95))
         lim = max(lim, 1e-6)
         return np.linspace(-lim, lim, n_levels)
 
@@ -269,7 +269,7 @@ def _geo_cartopy_plot(
     if value_range is not None:
         low, high = value_range
     elif symmetric:
-        lim = float(np.nanpercentile(np.abs(valid_vals), 98))
+        lim = float(np.nanpercentile(np.abs(valid_vals), 95))
         lim = max(lim, 1e-6)
         low, high = -lim, lim
     else:
@@ -300,7 +300,10 @@ def _geo_cartopy_plot(
     _zoom_to_data(ax, lon2d, lat2d, finite)
 
     if contour2d is not None:
-        contour_vals = np.where(finite, contour2d, np.nan)
+        # Do not reuse the pcolormesh finite mask for contours: masking there creates
+        # artificial isolines along mask boundaries (e.g., latitude-circle edges).
+        contour_vals = np.asarray(contour2d, dtype=float).copy()
+        contour_vals[~np.isfinite(contour_vals)] = np.nan
         levels = contour_levels if contour_levels is not None else _nice_contour_levels(contour_vals)
         if levels.size > 0:
             cs = ax.contour(
