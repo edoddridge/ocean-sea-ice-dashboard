@@ -1174,14 +1174,28 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
     sic_lon2d = sic_lat2d = sic_vals = None
     sic_current = None
     sic_clim = None
+    sic_x2d = None
+    sic_y2d = None
+    sic_src_crs = None
     if ds_sic is not None:
         sic_raw = ds_sic["cdr_seaice_conc_monthly"].isel(time=0).values
         sic_current = sic_raw
+        if "x" in ds_sic.variables and "y" in ds_sic.variables:
+            _sx, _sy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
+            sic_x2d = _sx
+            sic_y2d = _sy
+            try:
+                sic_src_crs = ccrs.epsg(3412)
+            except Exception:
+                sic_src_crs = None
         if "longitude" in ds_sic.variables and "latitude" in ds_sic.variables:
             sic_lon2d = _to_lon180(ds_sic["longitude"].values)
             sic_lat2d = ds_sic["latitude"].values
         else:
-            xx, yy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
+            xx = sic_x2d
+            yy = sic_y2d
+            if xx is None or yy is None:
+                xx, yy = np.meshgrid(ds_sic["x"].values, ds_sic["y"].values)
             transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
             _sl, _sr = transformer.transform(xx, yy)
             sic_lon2d = _to_lon180(_sl)
@@ -1261,6 +1275,16 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
 
             def _draw_sic_15(field2d: np.ndarray, color: str, linestyle: str = "solid", lw: float = 2.0):
                 field_plot = np.where(sic_finite & np.isfinite(field2d), field2d, np.nan)
+                # Preferred path: contour on native NSIDC projected grid to avoid
+                # longitude seam artefacts in curvilinear lon/lat representations.
+                if sic_x2d is not None and sic_y2d is not None and sic_src_crs is not None:
+                    return ax.contour(
+                        sic_x2d, sic_y2d, field_plot,
+                        levels=[0.15],
+                        colors=[color], linewidths=lw,
+                        linestyles=linestyle,
+                        transform=sic_src_crs, zorder=6,
+                    )
                 if is_rect_grid:
                     lon1d = np.asarray(sic_lon2d[0, :], dtype=float)
                     lat1d = np.asarray(sic_lat2d[:, 0], dtype=float)
