@@ -269,6 +269,7 @@ def _geo_cartopy_plot(
     finite = np.isfinite(lon2d) & np.isfinite(lat2d) & np.isfinite(val2d)
     if apply_lat_cutoff:
         finite &= lat2d <= LAT_CUTOFF
+    finite_for_zoom = finite.copy()  # zoom to full data domain before mask_below
     if mask_below is not None:
         finite &= val2d >= mask_below
     if finite.sum() == 0:
@@ -309,7 +310,7 @@ def _geo_cartopy_plot(
         zorder=2,
     )
     if zoom_to_data:
-        _zoom_to_data(ax, lon2d, lat2d, finite)
+        _zoom_to_data(ax, lon2d, lat2d, finite_for_zoom)
 
     if contour2d is not None:
         clons = contour_lon2d if contour_lon2d is not None else lon2d
@@ -940,8 +941,8 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             contour_lat2d=contour_lat2d,
             contour_levels=contour_levels,
             contour_label=contour_label,
-            anomaly_percentile=90.0 if mode == "Monthly anomaly" else 95.0,
-            zoom_to_data=False,
+            anomaly_percentile=98.0 if mode == "Monthly anomaly" else 95.0,
+            zoom_to_data=True,
         )
         ds.close()
         return pn.Column(pn.Row(mode_w), pn.Row(p_map))
