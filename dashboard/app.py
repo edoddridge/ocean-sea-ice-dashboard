@@ -1172,8 +1172,11 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
     # --- Load SIC (NSIDC) ---
     ds_sic = _sic_open(year, month)
     sic_lon2d = sic_lat2d = sic_vals = None
+    sic_current = None
+    sic_clim = None
     if ds_sic is not None:
         sic_raw = ds_sic["cdr_seaice_conc_monthly"].isel(time=0).values
+        sic_current = sic_raw
         if "longitude" in ds_sic.variables and "latitude" in ds_sic.variables:
             sic_lon2d = _to_lon180(ds_sic["longitude"].values)
             sic_lat2d = ds_sic["latitude"].values
@@ -1185,7 +1188,8 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
             sic_lat2d = _sr
         if mode == "Monthly anomaly":
             clim_sic = _sic_climatology(month)
-            sic_vals = (sic_raw - clim_sic.values) if clim_sic is not None else np.full_like(sic_raw, np.nan)
+            sic_clim = clim_sic.values if clim_sic is not None else None
+            sic_vals = (sic_raw - sic_clim) if sic_clim is not None else np.full_like(sic_raw, np.nan)
         else:
             sic_vals = sic_raw
         ds_sic.close()
@@ -1246,11 +1250,7 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
 
     # SIC contour overlay
     if sic_lon2d is not None and sic_vals is not None:
-        sic_finite = (
-            np.isfinite(sic_lon2d) & np.isfinite(sic_lat2d)
-            & np.isfinite(sic_vals) & (sic_lat2d <= LAT_CUTOFF)
-        )
-        sic_plot = np.where(sic_finite, sic_vals, np.nan)
+        sic_finite = np.isfinite(sic_lon2d) & np.isfinite(sic_lat2d) & (sic_lat2d <= LAT_CUTOFF)
         try:
             is_rect_grid = (
                 sic_lon2d.ndim == 2
@@ -1258,59 +1258,41 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
                 and np.allclose(sic_lat2d, sic_lat2d[:, [0]], equal_nan=True)
                 and np.allclose(sic_lon2d, sic_lon2d[[0], :], equal_nan=True)
             )
-            if mode == "Absolute":
-                # Ice edge at 15% as a white contour line
+
+            def _draw_sic_15(field2d: np.ndarray, color: str, linestyle: str = "solid", lw: float = 2.0):
+                field_plot = np.where(sic_finite & np.isfinite(field2d), field2d, np.nan)
                 if is_rect_grid:
                     lon1d = np.asarray(sic_lon2d[0, :], dtype=float)
                     lat1d = np.asarray(sic_lat2d[:, 0], dtype=float)
                     lon_wrap = np.mod(lon1d, 360.0)
                     order = np.argsort(lon_wrap)
-                    vals_cyc, lon_cyc = add_cyclic_point(sic_plot[:, order], coord=lon_wrap[order], axis=1)
+                    vals_cyc, lon_cyc = add_cyclic_point(field_plot[:, order], coord=lon_wrap[order], axis=1)
                     lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
-                    cs_sic = ax.contour(
+                    return ax.contour(
                         lon2d_cyc, lat2d_cyc, vals_cyc,
                         levels=[0.15],
-                        colors=["white"], linewidths=2.0,
+                        colors=[color], linewidths=lw,
+                        linestyles=linestyle,
                         transform=ccrs.PlateCarree(), zorder=6,
                     )
-                else:
-                    cs_sic = ax.contour(
-                        np.mod(sic_lon2d, 360.0), sic_lat2d, sic_plot,
-                        levels=[0.15],
-                        colors=["white"], linewidths=2.0,
-                        transform=ccrs.PlateCarree(), zorder=6,
-                    )
+                return ax.contour(
+                    np.mod(sic_lon2d, 360.0), sic_lat2d, field_plot,
+                    levels=[0.15],
+                    colors=[color], linewidths=lw,
+                    linestyles=linestyle,
+                    transform=ccrs.PlateCarree(), zorder=6,
+                )
+
+            if mode == "Absolute":
+                # Ice edge at 15% as a white contour line
+                cs_sic = _draw_sic_15(sic_vals, color="white", linestyle="solid", lw=2.0)
                 ax.clabel(cs_sic, inline=True, fontsize=7, fmt={0.15: "ice edge"})
             else:
-                # Positive SIC anomaly (more ice) in blue, negative (less ice) in red
-                sic_finite_vals = sic_plot[np.isfinite(sic_plot)]
-                if sic_finite_vals.size > 0:
-                    sic_lim = float(np.nanpercentile(np.abs(sic_finite_vals), 95))
-                    sic_lim = max(sic_lim, 0.05)
-                    for lvls, color, ls in [
-                        ([sic_lim * 0.4, sic_lim * 0.8], "royalblue", "solid"),
-                        ([-sic_lim * 0.8, -sic_lim * 0.4], "tomato", "dashed"),
-                    ]:
-                        if is_rect_grid:
-                            lon1d = np.asarray(sic_lon2d[0, :], dtype=float)
-                            lat1d = np.asarray(sic_lat2d[:, 0], dtype=float)
-                            lon_wrap = np.mod(lon1d, 360.0)
-                            order = np.argsort(lon_wrap)
-                            vals_cyc, lon_cyc = add_cyclic_point(sic_plot[:, order], coord=lon_wrap[order], axis=1)
-                            lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
-                            ax.contour(
-                                lon2d_cyc, lat2d_cyc, vals_cyc,
-                                levels=lvls, colors=color, linewidths=1.2,
-                                linestyles=ls, alpha=0.85,
-                                transform=ccrs.PlateCarree(), zorder=6,
-                            )
-                        else:
-                            ax.contour(
-                                np.mod(sic_lon2d, 360.0), sic_lat2d, sic_plot,
-                                levels=lvls, colors=color, linewidths=1.2,
-                                linestyles=ls, alpha=0.85,
-                                transform=ccrs.PlateCarree(), zorder=6,
-                            )
+                # Two SIC contours only: climatology 15% and current month 15%.
+                if sic_clim is not None:
+                    _draw_sic_15(sic_clim, color="#FFD166", linestyle="dashed", lw=1.7)
+                if sic_current is not None:
+                    _draw_sic_15(sic_current, color="white", linestyle="solid", lw=2.0)
         except Exception:
             pass
 
@@ -1352,7 +1334,7 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
     if mode == "Absolute":
         note = "White contour: SIC ice edge (15%) | Black contours: MSLP (hPa)"
     else:
-        note = "Blue contours: +SIC anomaly | Red dashed: −SIC anomaly | Black: MSLP anomaly (hPa)"
+        note = "White contour: SIC 15% current month | Yellow dashed: SIC 15% climatology | Black: MSLP anomaly (hPa)"
     ax.text(
         0.01, 0.01, note,
         transform=ax.transAxes, fontsize=7.5, color="black",
