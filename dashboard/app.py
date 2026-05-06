@@ -1246,17 +1246,40 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
 
     # SIC contour overlay
     if sic_lon2d is not None and sic_vals is not None:
-        sic_finite = np.isfinite(sic_lon2d) & np.isfinite(sic_lat2d) & np.isfinite(sic_vals)
+        sic_finite = (
+            np.isfinite(sic_lon2d) & np.isfinite(sic_lat2d)
+            & np.isfinite(sic_vals) & (sic_lat2d <= LAT_CUTOFF)
+        )
         sic_plot = np.where(sic_finite, sic_vals, np.nan)
         try:
+            is_rect_grid = (
+                sic_lon2d.ndim == 2
+                and sic_lat2d.ndim == 2
+                and np.allclose(sic_lat2d, sic_lat2d[:, [0]], equal_nan=True)
+                and np.allclose(sic_lon2d, sic_lon2d[[0], :], equal_nan=True)
+            )
             if mode == "Absolute":
                 # Ice edge at 15% as a white contour line
-                cs_sic = ax.contour(
-                    sic_lon2d, sic_lat2d, sic_plot,
-                    levels=[0.15],
-                    colors=["white"], linewidths=2.0,
-                    transform=ccrs.PlateCarree(), zorder=6,
-                )
+                if is_rect_grid:
+                    lon1d = np.asarray(sic_lon2d[0, :], dtype=float)
+                    lat1d = np.asarray(sic_lat2d[:, 0], dtype=float)
+                    lon_wrap = np.mod(lon1d, 360.0)
+                    order = np.argsort(lon_wrap)
+                    vals_cyc, lon_cyc = add_cyclic_point(sic_plot[:, order], coord=lon_wrap[order], axis=1)
+                    lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
+                    cs_sic = ax.contour(
+                        lon2d_cyc, lat2d_cyc, vals_cyc,
+                        levels=[0.15],
+                        colors=["white"], linewidths=2.0,
+                        transform=ccrs.PlateCarree(), zorder=6,
+                    )
+                else:
+                    cs_sic = ax.contour(
+                        np.mod(sic_lon2d, 360.0), sic_lat2d, sic_plot,
+                        levels=[0.15],
+                        colors=["white"], linewidths=2.0,
+                        transform=ccrs.PlateCarree(), zorder=6,
+                    )
                 ax.clabel(cs_sic, inline=True, fontsize=7, fmt={0.15: "ice edge"})
             else:
                 # Positive SIC anomaly (more ice) in blue, negative (less ice) in red
@@ -1268,12 +1291,26 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
                         ([sic_lim * 0.4, sic_lim * 0.8], "royalblue", "solid"),
                         ([-sic_lim * 0.8, -sic_lim * 0.4], "tomato", "dashed"),
                     ]:
-                        ax.contour(
-                            sic_lon2d, sic_lat2d, sic_plot,
-                            levels=lvls, colors=color, linewidths=1.2,
-                            linestyles=ls, alpha=0.85,
-                            transform=ccrs.PlateCarree(), zorder=6,
-                        )
+                        if is_rect_grid:
+                            lon1d = np.asarray(sic_lon2d[0, :], dtype=float)
+                            lat1d = np.asarray(sic_lat2d[:, 0], dtype=float)
+                            lon_wrap = np.mod(lon1d, 360.0)
+                            order = np.argsort(lon_wrap)
+                            vals_cyc, lon_cyc = add_cyclic_point(sic_plot[:, order], coord=lon_wrap[order], axis=1)
+                            lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
+                            ax.contour(
+                                lon2d_cyc, lat2d_cyc, vals_cyc,
+                                levels=lvls, colors=color, linewidths=1.2,
+                                linestyles=ls, alpha=0.85,
+                                transform=ccrs.PlateCarree(), zorder=6,
+                            )
+                        else:
+                            ax.contour(
+                                np.mod(sic_lon2d, 360.0), sic_lat2d, sic_plot,
+                                levels=lvls, colors=color, linewidths=1.2,
+                                linestyles=ls, alpha=0.85,
+                                transform=ccrs.PlateCarree(), zorder=6,
+                            )
         except Exception:
             pass
 
