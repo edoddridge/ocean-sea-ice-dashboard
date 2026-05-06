@@ -264,6 +264,7 @@ def _geo_cartopy_plot(
     contour_levels: np.ndarray | None = None,
     contour_label: str | None = None,
     anomaly_percentile: float = 95.0,
+    zoom_to_data: bool = True,
 ):
     finite = np.isfinite(lon2d) & np.isfinite(lat2d) & np.isfinite(val2d)
     if apply_lat_cutoff:
@@ -307,7 +308,8 @@ def _geo_cartopy_plot(
         shading="auto",
         zorder=2,
     )
-    _zoom_to_data(ax, lon2d, lat2d, finite)
+    if zoom_to_data:
+        _zoom_to_data(ax, lon2d, lat2d, finite)
 
     if contour2d is not None:
         clons = contour_lon2d if contour_lon2d is not None else lon2d
@@ -939,6 +941,7 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             contour_levels=contour_levels,
             contour_label=contour_label,
             anomaly_percentile=90.0 if mode == "Monthly anomaly" else 95.0,
+            zoom_to_data=False,
         )
         ds.close()
         return pn.Column(pn.Row(mode_w), pn.Row(p_map))
