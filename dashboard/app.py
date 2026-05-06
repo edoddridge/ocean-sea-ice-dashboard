@@ -751,7 +751,9 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
             vals = vals / 100.0
             label = "hPa" if mode == "Absolute" else "hPa anomaly"
         elif var == "t2m":
-            vals = vals - 273.15
+            if mode == "Absolute":
+                vals = vals - 273.15
+            # Temperature anomalies are identical in K and degC, so no offset here.
             label = "°C" if mode == "Absolute" else "°C anomaly"
         else:
             label = "m s^-1" if mode == "Absolute" else "m s^-1 anomaly"
