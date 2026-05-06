@@ -893,7 +893,7 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             map_mask_below = None
             title_suffix = " anomaly"
         else:
-            plot_vals = np.where(sic < 0.05, np.nan, sic)
+            plot_vals = sic  # mask_below=0.05 applied inside _geo_cartopy_plot
             map_palette = PALETTE_SIC_CONC
             map_symmetric = False
             map_label = "fraction"
