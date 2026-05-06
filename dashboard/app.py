@@ -14,9 +14,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import panel as pn
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
+import matplotlib.pyplot as plt
+from matplotlib import colormaps
+from matplotlib.colors import ListedColormap
 from pyproj import Transformer
 import xarray as xr
-from bokeh.models import BasicTicker, ColorBar, ColumnDataSource, HoverTool, LinearColorMapper, PrintfTickFormatter
+from bokeh.models import BasicTicker, ColorBar, ColumnDataSource, LinearColorMapper, PrintfTickFormatter
 from bokeh.palettes import Turbo256
 from bokeh.plotting import figure
 
@@ -47,9 +52,6 @@ cfg = load_config(ROOT / "config" / "datasets.yaml")
 BASELINE_START = int(cfg["climatology"]["baseline_start"])
 BASELINE_END = int(cfg["climatology"]["baseline_end"])
 LAT_CUTOFF = float(cfg["project"]["region"]["north_boundary_latitude"])
-
-# Geographic <-> projected transforms used for Antarctica-centred map views.
-_LL_TO_PS = Transformer.from_crs("EPSG:4326", "EPSG:3031", always_xy=True)
 
 REGION_OPTIONS: dict[str, dict[str, float]] = {
     f"Circumpolar south of {abs(LAT_CUTOFF):.0f}S": {"lat_max": LAT_CUTOFF, "lon_min": -180.0, "lon_max": 180.0},
@@ -119,32 +121,49 @@ PALETTE_SIC_ANOM = _sample_cmocean("curl")
 PALETTE_SST_ANOM = _sample_cmocean("delta")
 
 
-def _add_polar_graticule(p):
-    line_color = "#A0AAB8"
-    lat_vals = np.linspace(-90.0, LAT_CUTOFF, 220)
-
-    for lon in np.arange(-180, 181, 30):
-        lon_vals = np.full_like(lat_vals, lon, dtype=float)
-        x_m, y_m = _LL_TO_PS.transform(lon_vals, lat_vals)
-        p.line(x_m / 1000.0, y_m / 1000.0, line_color=line_color, line_alpha=0.35, line_width=1)
-
-    lon_circle = np.linspace(-180.0, 180.0, 361)
-    for lat in np.arange(-80, int(LAT_CUTOFF) + 1, 10):
-        lat_circle = np.full_like(lon_circle, lat, dtype=float)
-        x_m, y_m = _LL_TO_PS.transform(lon_circle, lat_circle)
-        p.line(x_m / 1000.0, y_m / 1000.0, line_color=line_color, line_alpha=0.35, line_width=1)
-
-
 def _plot_lonlat_line(
-    p,
+    ax,
     lon_vals: np.ndarray,
     lat_vals: np.ndarray,
     color: str = "#F4D35E",
     width: int = 3,
     alpha: float = 0.95,
 ):
-    x_m, y_m = _LL_TO_PS.transform(lon_vals, lat_vals)
-    p.line(x_m / 1000.0, y_m / 1000.0, line_color=color, line_width=width, line_alpha=alpha)
+    ax.plot(
+        lon_vals,
+        lat_vals,
+        color=color,
+        linewidth=width,
+        alpha=alpha,
+        transform=ccrs.PlateCarree(),
+        zorder=4,
+    )
+
+
+def _add_polar_background(ax) -> None:
+    ax.set_extent([-180, 180, -90, LAT_CUTOFF], ccrs.PlateCarree())
+    ax.add_feature(cfeature.LAND, color="lightgrey", zorder=3)
+    ax.add_feature(cfeature.COASTLINE, linewidth=0.5, zorder=4)
+    ax.gridlines(linestyle="--", linewidth=0.6, color="grey", alpha=0.5)
+
+
+def _zoom_to_data(ax, lon2d: np.ndarray, lat2d: np.ndarray, valid: np.ndarray) -> None:
+    pts = ax.projection.transform_points(ccrs.PlateCarree(), lon2d[valid], lat2d[valid])
+    x = pts[:, 0]
+    y = pts[:, 1]
+    finite = np.isfinite(x) & np.isfinite(y)
+    if not np.any(finite):
+        return
+
+    x = x[finite]
+    y = y[finite]
+    x_lo, x_hi = np.nanpercentile(x, [1, 99])
+    y_lo, y_hi = np.nanpercentile(y, [1, 99])
+    span = max(float(x_hi - x_lo), float(y_hi - y_lo), 1.0) * 1.03
+    x_mid = 0.5 * float(x_hi + x_lo)
+    y_mid = 0.5 * float(y_hi + y_lo)
+    ax.set_xlim(x_mid - 0.5 * span, x_mid + 0.5 * span)
+    ax.set_ylim(y_mid - 0.5 * span, y_mid + 0.5 * span)
 
 
 def _add_region_outline(p, region_name: str) -> None:
@@ -196,10 +215,16 @@ def _line_plot(x, y, title: str, x_label: str, y_label: str, x_datetime: bool = 
     return p
 
 
-def _geo_scatter_plot(
-    lon,
-    lat,
-    val,
+def _palette_to_cmap(palette: list[str] | None):
+    if palette is None:
+        return colormaps["turbo"]
+    return ListedColormap(palette)
+
+
+def _geo_cartopy_plot(
+    lon2d: np.ndarray,
+    lat2d: np.ndarray,
+    val2d: np.ndarray,
     title: str,
     cbar_label: str,
     apply_lat_cutoff: bool = True,
@@ -207,83 +232,58 @@ def _geo_scatter_plot(
     symmetric: bool = False,
     value_range: tuple[float, float] | None = None,
     mask_below: float | None = None,
+    region_name: str | None = None,
 ):
-    finite = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(val)
+    finite = np.isfinite(lon2d) & np.isfinite(lat2d) & np.isfinite(val2d)
     if apply_lat_cutoff:
-        finite &= lat <= LAT_CUTOFF
+        finite &= lat2d <= LAT_CUTOFF
     if mask_below is not None:
-        finite &= val >= mask_below
+        finite &= val2d >= mask_below
     if finite.sum() == 0:
-        return _line_plot([], [], f"{title} (no valid data)", "x (km)", "y (km)", x_datetime=False)
+        return _empty_msg(f"{title} (no valid data)")
 
-    lon = lon[finite]
-    lat = lat[finite]
-    val = val[finite]
-
-    # Decimate before projection to avoid transforming very large arrays.
-    target_points = 9000
-    stride = max(1, int(np.sqrt(len(val) / target_points)))
-    lon = lon[::stride]
-    lat = lat[::stride]
-    val = val[::stride]
-    x_m, y_m = _LL_TO_PS.transform(lon, lat)
-    x_km = x_m / 1000.0
-    y_km = y_m / 1000.0
-
-    # Estimate a uniform cell half-size so filled rects tile the domain without gaps.
-    # sqrt(bounding_box_area / n_points) gives the natural cell spacing; add 10% overlap.
-    _bbox_km2 = max(np.nanmax(x_km) - np.nanmin(x_km), 1.0) * max(np.nanmax(y_km) - np.nanmin(y_km), 1.0)
-    cell_km = float((_bbox_km2 / max(len(x_km), 1)) ** 0.5 * 1.1)
+    plot_vals = np.where(finite, val2d, np.nan)
+    valid_vals = plot_vals[np.isfinite(plot_vals)]
 
     if value_range is not None:
         low, high = value_range
     elif symmetric:
-        lim = float(np.nanpercentile(np.abs(val), 98))
+        lim = float(np.nanpercentile(np.abs(valid_vals), 98))
         lim = max(lim, 1e-6)
         low, high = -lim, lim
     else:
-        low, high = float(np.nanpercentile(val, 2)), float(np.nanpercentile(val, 98))
+        low, high = float(np.nanpercentile(valid_vals, 2)), float(np.nanpercentile(valid_vals, 98))
         if not np.isfinite(low) or not np.isfinite(high) or np.isclose(low, high):
-            low = float(np.nanmin(val))
-            high = float(np.nanmax(val))
+            low = float(np.nanmin(valid_vals))
+            high = float(np.nanmax(valid_vals))
 
-    mapper = LinearColorMapper(palette=palette or Turbo256, low=low, high=high)
-
-    source = ColumnDataSource(data={"x": x_km, "y": y_km, "lon": lon, "lat": lat, "val": val})
-
-    # Fit the projected map tightly to valid data so each panel fills the frame.
-    x_lo, x_hi = float(np.nanpercentile(x_km, 1)), float(np.nanpercentile(x_km, 99))
-    y_lo, y_hi = float(np.nanpercentile(y_km, 1)), float(np.nanpercentile(y_km, 99))
-    dx = max(x_hi - x_lo, 1.0)
-    dy = max(y_hi - y_lo, 1.0)
-    span = max(dx, dy) * 1.03
-    x_mid = 0.5 * (x_hi + x_lo)
-    y_mid = 0.5 * (y_hi + y_lo)
-
-    p = figure(
-        height=560,
-        sizing_mode="stretch_width",
-        title=title,
-        tools="pan,wheel_zoom,box_zoom,reset,save",
-        x_axis_label="Polar stereographic x (km)",
-        y_axis_label="Polar stereographic y (km)",
-        match_aspect=True,
-        x_range=(x_mid - 0.5 * span, x_mid + 0.5 * span),
-        y_range=(y_mid - 0.5 * span, y_mid + 0.5 * span),
+    fig, ax = plt.subplots(
+        1,
+        1,
+        figsize=(7.2, 7.2),
+        subplot_kw={"projection": ccrs.SouthPolarStereo()},
+        constrained_layout=True,
     )
-    p.rect("x", "y", source=source, width=cell_km, height=cell_km, line_color=None, fill_color={"field": "val", "transform": mapper})
-    _add_polar_graticule(p)
-    p.add_tools(HoverTool(tooltips=[("lon", "@lon{0.00}"), ("lat", "@lat{0.00}"), (cbar_label, "@val{0.000}")]))
-
-    color_bar = ColorBar(
-        color_mapper=mapper,
-        ticker=BasicTicker(desired_num_ticks=6),
-        formatter=PrintfTickFormatter(format="%.2f"),
-        label_standoff=10,
-        title=cbar_label,
+    _add_polar_background(ax)
+    mesh = ax.pcolormesh(
+        lon2d,
+        lat2d,
+        plot_vals,
+        transform=ccrs.PlateCarree(),
+        cmap=_palette_to_cmap(palette),
+        vmin=low,
+        vmax=high,
+        shading="auto",
+        zorder=2,
     )
-    p.add_layout(color_bar, "right")
-    return p
+    _zoom_to_data(ax, lon2d, lat2d, finite)
+    if region_name is not None:
+        _add_region_outline(ax, region_name)
+    ax.set_title(title)
+
+    cbar = fig.colorbar(mesh, ax=ax, orientation="vertical", fraction=0.045, pad=0.02)
+    cbar.set_label(cbar_label)
+    return pn.pane.Matplotlib(fig, tight=True, sizing_mode="stretch_width")
 
 
 @lru_cache(maxsize=1)
@@ -640,10 +640,10 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
         lon2d, lat2d = np.meshgrid(ds[lon_name].values, ds[lat_name].values)
         map_palette = PALETTE_RED_BLUE if var in {"u10", "v10"} else None
         map_symmetric = var in {"u10", "v10"}
-        p_map = _geo_scatter_plot(
-            _to_lon180(lon2d.ravel()),
-            lat2d.ravel(),
-            vals.ravel(),
+        p_map = _geo_cartopy_plot(
+            _to_lon180(lon2d),
+            lat2d,
+            vals,
             f"ERA5 {_month_name(month)} {year}: {var}",
             label,
             palette=map_palette,
@@ -704,10 +704,10 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
         sic_masked = np.where(sic < 0.05, np.nan, sic)
 
-        p_sic = _geo_scatter_plot(
-            _to_lon180(lon2d.ravel()),
-            lat2d.ravel(),
-            sic_masked.ravel(),
+        p_sic = _geo_cartopy_plot(
+            _to_lon180(lon2d),
+            lat2d,
+            sic_masked,
             f"SIC {_month_name(month)} {year}",
             "fraction",
             apply_lat_cutoff=True,
@@ -715,10 +715,10 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             value_range=(0.05, 1.0),
             mask_below=0.05,
         )
-        p_anom = _geo_scatter_plot(
-            _to_lon180(lon2d.ravel()),
-            lat2d.ravel(),
-            anom.ravel(),
+        p_anom = _geo_cartopy_plot(
+            _to_lon180(lon2d),
+            lat2d,
+            anom,
             f"SIC anomaly {_month_name(month)} {year}",
             "fraction",
             apply_lat_cutoff=True,
@@ -757,14 +757,14 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
         reg_mask = _regional_mask(lat2d, lon2d, region_name)
 
-        p_map = _geo_scatter_plot(
-            _to_lon180(lon2d.ravel()),
-            lat2d.ravel(),
-            values.ravel(),
+        p_map = _geo_cartopy_plot(
+            _to_lon180(lon2d),
+            lat2d,
+            values,
             f"ORAS5 {var} surface {_month_name(month)} {year} ({region_name})",
             label,
+            region_name=region_name,
         )
-        _add_region_outline(p_map, region_name)
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -920,10 +920,10 @@ def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             sst = ds_oras["votemper"].isel(time_counter=0, deptht=0).values
             _, _, sst_clim = oras_clim
             sst_anom = sst - sst_clim
-            p_sst_anom = _geo_scatter_plot(
-                _to_lon180(lon2d_o.ravel()),
-                lat2d_o.ravel(),
-                sst_anom.ravel(),
+            p_sst_anom = _geo_cartopy_plot(
+                _to_lon180(lon2d_o),
+                lat2d_o,
+                sst_anom,
                 f"SST anomaly {_month_name(month)} {year}",
                 "°C",
                 apply_lat_cutoff=True,
@@ -950,10 +950,10 @@ def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
                 lon2d_s, lat2d_s = transformer.transform(xx, yy)
 
             sic_anom = sic - sic_clim.values
-            p_sic_anom = _geo_scatter_plot(
-                _to_lon180(lon2d_s.ravel()),
-                lat2d_s.ravel(),
-                sic_anom.ravel(),
+            p_sic_anom = _geo_cartopy_plot(
+                _to_lon180(lon2d_s),
+                lat2d_s,
+                sic_anom,
                 f"SIC anomaly {_month_name(month)} {year}",
                 "fraction",
                 apply_lat_cutoff=True,
