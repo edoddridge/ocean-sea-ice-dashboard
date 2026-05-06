@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - optional dependency fallback
 
 from ocean_sea_ice_dashboard.config import load_config
 
-pn.extension(sizing_mode="stretch_width")
+pn.extension("tabulator", sizing_mode="stretch_width")
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -1527,13 +1527,18 @@ def _data_qa_tab():
         )
     )
 
-    table = pn.widgets.Tabulator(
-        pd.DataFrame(rows),
-        pagination="local",
-        page_size=10,
-        disabled=True,
-        sizing_mode="stretch_width",
-    )
+    table_df = pd.DataFrame(rows)
+    try:
+        table = pn.widgets.Tabulator(
+            table_df,
+            pagination="local",
+            page_size=10,
+            disabled=True,
+            sizing_mode="stretch_width",
+        )
+    except Exception:
+        # Fallback keeps the tab usable even if Tabulator JS fails to initialize.
+        table = pn.pane.DataFrame(table_df, sizing_mode="stretch_width", height=280)
     return pn.Column(source_md, table)
 
 
