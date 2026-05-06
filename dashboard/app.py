@@ -1430,15 +1430,56 @@ def _coupled_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
 
 
 def _data_qa_tab():
-    rows = []
-    for name, path, pattern in [
-        ("ERA5 monthly", ERA5_DIR, "era5_monthly_*.nc"),
-        ("ORAS5 monthly archives", ORAS5_DIR, "oras5_monthly_*.nc"),
-        ("NSIDC SIC monthly", NSIDC_DIR, "sic_pss25_*.nc"),
-    ]:
-        files = sorted(path.glob(pattern))
-        latest = files[-1].name if files else "none"
-        rows.append({"dataset": name, "count": len(files), "latest_file": latest})
+    def _latest_file_and_mtime(files: list[Path]) -> tuple[str, str]:
+        if not files:
+            return "none", "n/a"
+        latest = max(files, key=lambda p: p.stat().st_mtime)
+        ts = pd.to_datetime(latest.stat().st_mtime, unit="s", utc=True).strftime("%Y-%m-%d %H:%M UTC")
+        return latest.name, ts
+
+    era5_files = sorted(ERA5_DIR.glob("era5_monthly_*.nc"))
+    oras5_files = sorted(ORAS5_DIR.glob("oras5_monthly_*.nc"))
+    sic_files = sorted(NSIDC_DIR.glob("sic_pss25_*.nc"))
+
+    daily_sie_fp = PROCESSED_DIR / "nsidc_sie_daily.csv"
+    monthly_sie_fp = PROCESSED_DIR / "nsidc_sie_monthly.csv"
+    hov_cache_files = sorted(HOVMOLLER_CACHE_DIR.glob("oras5_hovmoller_*.npz"))
+
+    era5_latest, era5_updated = _latest_file_and_mtime(era5_files)
+    oras5_latest, oras5_updated = _latest_file_and_mtime(oras5_files)
+    sic_latest, sic_updated = _latest_file_and_mtime(sic_files)
+    hov_latest, hov_updated = _latest_file_and_mtime(hov_cache_files)
+
+    rows = [
+        {
+            "dataset": "ERA5 reanalysis (ECMWF)",
+            "local_store": "data/era5",
+            "count": len(era5_files),
+            "latest_file": era5_latest,
+            "last_updated_utc": era5_updated,
+        },
+        {
+            "dataset": "ORAS5 reanalysis (ECMWF)",
+            "local_store": "data/oras5",
+            "count": len(oras5_files),
+            "latest_file": oras5_latest,
+            "last_updated_utc": oras5_updated,
+        },
+        {
+            "dataset": "NSIDC SIC G02202 v6",
+            "local_store": "data/nsidc",
+            "count": len(sic_files),
+            "latest_file": sic_latest,
+            "last_updated_utc": sic_updated,
+        },
+        {
+            "dataset": "ORAS5 Hovmoller cache",
+            "local_store": "data/processed/hovmoller_cache",
+            "count": len(hov_cache_files),
+            "latest_file": hov_latest,
+            "last_updated_utc": hov_updated,
+        },
+    ]
 
     sie = _load_sie_daily()
     if not sie.empty:
@@ -1446,8 +1487,54 @@ def _data_qa_tab():
     else:
         sie_status = "SIE daily rows: 0"
 
-    table = pn.widgets.Tabulator(pd.DataFrame(rows), pagination="local", page_size=10, disabled=True, sizing_mode="stretch_width")
-    return pn.Column("## Data & QA", pn.pane.Markdown(f"- {sie_status}"), table)
+    monthly_status = "missing"
+    if monthly_sie_fp.exists():
+        monthly_status = f"present ({monthly_sie_fp.name})"
+
+    daily_status = "missing"
+    if daily_sie_fp.exists():
+        daily_status = f"present ({daily_sie_fp.name})"
+
+    source_md = pn.pane.Markdown(
+        "\n".join(
+            [
+                "## Data & QA",
+                "### Data Sources",
+                "- **ERA5 (ECMWF CDS)**: atmospheric reanalysis single-level monthly means (MSLP, 10 m winds, 2 m temperature).",
+                "- **ORAS5 (ECMWF CDS)**: ocean reanalysis monthly 3D potential temperature and salinity archives.",
+                "- **NSIDC G02135 v4**: Antarctic daily sea-ice extent CSV used for time-series diagnostics.",
+                "- **NSIDC G02202 v6**: monthly gridded sea-ice concentration NetCDF used for SIC map diagnostics.",
+                "",
+                "### When And How Data Are Obtained",
+                "- ERA5/ORAS5 downloads are requested via `scripts/download_ecmwf.py` using `ecmwf-datastores-client` and CDS credentials.",
+                "- Default ECMWF behaviour downloads the **previous calendar month** unless `--start YYYYMM --end YYYYMM` is provided.",
+                "- NSIDC daily SIE is downloaded and standardized via `scripts/download_nsidc_sie.py` to `data/processed/nsidc_sie_daily.csv`.",
+                "- NSIDC SIC is downloaded via `scripts/download_nsidc_sic.py` (latest by default, or full archive with `--all`).",
+                "",
+                "### Processing Pipeline",
+                "1. Acquire source files using download scripts in `scripts/`.",
+                "2. Run `scripts/run_pipeline.py` to generate monthly SIE and refresh dashboard intermediates.",
+                "3. ORAS5 monthly archives are unpacked on demand and used to precompute Hovmoller caches in `data/processed/hovmoller_cache`.",
+                "4. Dashboard tabs compute climatologies/anomalies at render time using baseline years from config.",
+                "",
+                "### Current Processed-Data Status",
+                f"- Daily SIE file: **{daily_status}**",
+                f"- Monthly SIE file: **{monthly_status}**",
+                f"- {sie_status}",
+                f"- Climatology baseline configured: **{BASELINE_START}–{BASELINE_END}**",
+                f"- Plotting domain: **south of {abs(LAT_CUTOFF):.0f}°S**",
+            ]
+        )
+    )
+
+    table = pn.widgets.Tabulator(
+        pd.DataFrame(rows),
+        pagination="local",
+        page_size=10,
+        disabled=True,
+        sizing_mode="stretch_width",
+    )
+    return pn.Column(source_md, table)
 
 
 def build_dashboard() -> pn.template.FastListTemplate:
