@@ -140,11 +140,12 @@ def _plot_lonlat_line(
     )
 
 
-def _add_polar_background(ax) -> None:
+def _add_polar_background(ax, show_graticule: bool = True) -> None:
     ax.set_extent([-180, 180, -90, LAT_CUTOFF], ccrs.PlateCarree())
     ax.add_feature(cfeature.LAND, color="lightgrey", zorder=3)
     ax.add_feature(cfeature.COASTLINE, linewidth=0.5, zorder=4)
-    ax.gridlines(linestyle="--", linewidth=0.6, color="grey", alpha=0.5)
+    if show_graticule:
+        ax.gridlines(linestyle="--", linewidth=0.6, color="grey", alpha=0.5)
 
 
 def _zoom_to_data(ax, lon2d: np.ndarray, lat2d: np.ndarray, valid: np.ndarray) -> None:
@@ -221,13 +222,18 @@ def _palette_to_cmap(palette: list[str] | None):
     return ListedColormap(palette)
 
 
-def _nice_contour_levels(values: np.ndarray, symmetric: bool = False, n_levels: int = 9) -> np.ndarray:
+def _nice_contour_levels(
+    values: np.ndarray,
+    symmetric: bool = False,
+    n_levels: int = 9,
+    percentile: float = 95.0,
+) -> np.ndarray:
     finite = values[np.isfinite(values)]
     if finite.size == 0:
         return np.array([])
 
     if symmetric:
-        lim = float(np.nanpercentile(np.abs(finite), 95))
+        lim = float(np.nanpercentile(np.abs(finite), percentile))
         lim = max(lim, 1e-6)
         return np.linspace(-lim, lim, n_levels)
 
@@ -254,6 +260,7 @@ def _geo_cartopy_plot(
     contour2d: np.ndarray | None = None,
     contour_levels: np.ndarray | None = None,
     contour_label: str | None = None,
+    anomaly_percentile: float = 95.0,
 ):
     finite = np.isfinite(lon2d) & np.isfinite(lat2d) & np.isfinite(val2d)
     if apply_lat_cutoff:
@@ -269,7 +276,7 @@ def _geo_cartopy_plot(
     if value_range is not None:
         low, high = value_range
     elif symmetric:
-        lim = float(np.nanpercentile(np.abs(valid_vals), 95))
+        lim = float(np.nanpercentile(np.abs(valid_vals), anomaly_percentile))
         lim = max(lim, 1e-6)
         low, high = -lim, lim
     else:
@@ -285,7 +292,7 @@ def _geo_cartopy_plot(
         subplot_kw={"projection": ccrs.SouthPolarStereo()},
         constrained_layout=True,
     )
-    _add_polar_background(ax)
+    _add_polar_background(ax, show_graticule=contour2d is None)
     mesh = ax.pcolormesh(
         lon2d,
         lat2d,
@@ -304,7 +311,12 @@ def _geo_cartopy_plot(
         # artificial isolines along mask boundaries (e.g., latitude-circle edges).
         contour_vals = np.asarray(contour2d, dtype=float).copy()
         contour_vals[~np.isfinite(contour_vals)] = np.nan
-        levels = contour_levels if contour_levels is not None else _nice_contour_levels(contour_vals)
+        levels = contour_levels if contour_levels is not None else _nice_contour_levels(
+            contour_vals,
+            symmetric=symmetric,
+            n_levels=7,
+            percentile=anomaly_percentile,
+        )
         if levels.size > 0:
             cs = ax.contour(
                 lon2d,
@@ -755,7 +767,12 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
         contour_label = None
         if var in {"t2m", "u10", "v10"}:
             contour2d = msl_hpa
-            contour_levels = _nice_contour_levels(msl_hpa, symmetric=(mode == "Monthly anomaly"), n_levels=9)
+            contour_levels = _nice_contour_levels(
+                msl_hpa,
+                symmetric=(mode == "Monthly anomaly"),
+                n_levels=7,
+                percentile=90.0 if mode == "Monthly anomaly" else 95.0,
+            )
             contour_label = "MSLP (hPa)" if mode == "Absolute" else "MSLP anomaly (hPa)"
 
         title_suffix = "" if mode == "Absolute" else " anomaly"
@@ -770,6 +787,7 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
             contour2d=contour2d,
             contour_levels=contour_levels,
             contour_label=contour_label,
+            anomaly_percentile=90.0 if mode == "Monthly anomaly" else 95.0,
         )
 
         idx = _era5_area_index()
