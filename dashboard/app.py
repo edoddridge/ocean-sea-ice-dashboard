@@ -117,6 +117,7 @@ def _sample_cmocean(name: str, n: int = 256, prefer_light_high: bool = False) ->
 
 
 PALETTE_RED_BLUE = _sample_cmocean("balance")
+PALETTE_BLUE_RED = list(reversed(PALETTE_RED_BLUE))
 PALETTE_SIC_CONC = _sample_cmocean("ice", prefer_light_high=True)
 PALETTE_SIC_ANOM = _sample_cmocean("curl")
 PALETTE_SST_ANOM = _sample_cmocean("delta")
@@ -557,7 +558,10 @@ def _sic_open(year: int, month: int) -> xr.Dataset | None:
 
 
 def _sic_climatology(month: int) -> xr.DataArray | None:
-    files = [fp for (yy, mm), fp in _list_sic_files().items() if mm == month]
+    baseline_files = [fp for (yy, mm), fp in _list_sic_files().items()
+                      if mm == month and BASELINE_START <= yy <= BASELINE_END]
+    # Fall back to all available years if baseline has no data.
+    files = baseline_files or [fp for (yy, mm), fp in _list_sic_files().items() if mm == month]
     if not files:
         return None
     arrays = []
@@ -886,7 +890,7 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
         if mode == "Monthly anomaly":
             clim = _sic_climatology(month)
             plot_vals = (sic - clim.values) if clim is not None else np.full_like(sic, np.nan)
-            map_palette = PALETTE_RED_BLUE
+            map_palette = PALETTE_BLUE_RED
             map_symmetric = True
             map_label = "fraction anomaly"
             map_value_range = None
