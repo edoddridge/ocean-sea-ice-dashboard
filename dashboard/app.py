@@ -16,6 +16,7 @@ import pandas as pd
 import panel as pn
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+from cartopy.util import add_cyclic_point
 import matplotlib.pyplot as plt
 from matplotlib import colormaps
 from matplotlib.colors import ListedColormap
@@ -307,10 +308,12 @@ def _geo_cartopy_plot(
     _zoom_to_data(ax, lon2d, lat2d, finite)
 
     if contour2d is not None:
-        # Do not reuse the pcolormesh finite mask for contours: masking there creates
-        # artificial isolines along mask boundaries (e.g., latitude-circle edges).
         contour_vals = np.asarray(contour2d, dtype=float).copy()
-        contour_vals[~np.isfinite(contour_vals)] = np.nan
+        contour_mask = np.isfinite(contour_vals) & np.isfinite(lon2d) & np.isfinite(lat2d)
+        if apply_lat_cutoff:
+            contour_mask &= lat2d <= LAT_CUTOFF
+        contour_vals[~contour_mask] = np.nan
+
         levels = contour_levels if contour_levels is not None else _nice_contour_levels(
             contour_vals,
             symmetric=symmetric,
@@ -318,17 +321,50 @@ def _geo_cartopy_plot(
             percentile=anomaly_percentile,
         )
         if levels.size > 0:
-            cs = ax.contour(
-                lon2d,
-                lat2d,
-                contour_vals,
-                levels=levels,
-                colors="black",
-                linewidths=0.8,
-                alpha=0.75,
-                transform=ccrs.PlateCarree(),
-                zorder=5,
+            # Regular lat/lon grids can produce seam artefacts near +/-180.
+            # Add a cyclic longitude point so contours close cleanly.
+            is_rect_grid = (
+                lon2d.ndim == 2
+                and lat2d.ndim == 2
+                and np.allclose(lat2d, lat2d[:, [0]], equal_nan=True)
+                and np.allclose(lon2d, lon2d[[0], :], equal_nan=True)
             )
+
+            if is_rect_grid:
+                lon1d = np.asarray(lon2d[0, :], dtype=float)
+                lat1d = np.asarray(lat2d[:, 0], dtype=float)
+
+                lon_wrap = np.mod(lon1d, 360.0)
+                order = np.argsort(lon_wrap)
+                lon_sorted = lon_wrap[order]
+                vals_sorted = contour_vals[:, order]
+
+                vals_cyc, lon_cyc = add_cyclic_point(vals_sorted, coord=lon_sorted, axis=1)
+                lon2d_cyc, lat2d_cyc = np.meshgrid(lon_cyc, lat1d)
+
+                cs = ax.contour(
+                    lon2d_cyc,
+                    lat2d_cyc,
+                    vals_cyc,
+                    levels=levels,
+                    colors="black",
+                    linewidths=0.8,
+                    alpha=0.75,
+                    transform=ccrs.PlateCarree(),
+                    zorder=5,
+                )
+            else:
+                cs = ax.contour(
+                    lon2d,
+                    lat2d,
+                    contour_vals,
+                    levels=levels,
+                    colors="black",
+                    linewidths=0.8,
+                    alpha=0.75,
+                    transform=ccrs.PlateCarree(),
+                    zorder=5,
+                )
             ax.clabel(cs, inline=True, fontsize=7, fmt="%.1f")
 
     if region_name is not None:
