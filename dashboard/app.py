@@ -862,7 +862,9 @@ def _atmosphere_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider)
 
 
 def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
-    def _build(year: int, month: int):
+    mode_w = pn.widgets.RadioButtonGroup(name="Map", options=["Absolute", "Monthly anomaly"], value="Absolute")
+
+    def _build(year: int, month: int, mode: str):
         ds = _sic_open(year, month)
         if ds is None:
             return _empty_msg(f"No NSIDC SIC file for {year}-{month:02d}.")
@@ -878,39 +880,70 @@ def _sic_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             transformer = Transformer.from_crs("EPSG:3412", "EPSG:4326", always_xy=True)
             lon2d, lat2d = transformer.transform(xx, yy)
 
-        clim = _sic_climatology(month)
-        if clim is not None:
-            anom = sic - clim.values
+        if mode == "Monthly anomaly":
+            clim = _sic_climatology(month)
+            plot_vals = (sic - clim.values) if clim is not None else np.full_like(sic, np.nan)
+            map_palette = PALETTE_RED_BLUE
+            map_symmetric = True
+            map_label = "fraction anomaly"
+            map_value_range = None
+            map_mask_below = None
+            title_suffix = " anomaly"
         else:
-            anom = np.full_like(sic, np.nan)
+            plot_vals = np.where(sic < 0.05, np.nan, sic)
+            map_palette = PALETTE_SIC_CONC
+            map_symmetric = False
+            map_label = "fraction"
+            map_value_range = (0.05, 1.0)
+            map_mask_below = 0.05
+            title_suffix = ""
 
-        sic_masked = np.where(sic < 0.05, np.nan, sic)
+        # Build MSLP contour field from ERA5 on its native grid.
+        contour2d = None
+        contour_lon2d = None
+        contour_lat2d = None
+        contour_levels = None
+        contour_label = None
+        ds_era5 = _era5_open(year, month)
+        if ds_era5 is not None:
+            era_lat_name = "latitude" if "latitude" in ds_era5.coords else "lat"
+            era_lon_name = "longitude" if "longitude" in ds_era5.coords else "lon"
+            contour_lon2d, contour_lat2d = np.meshgrid(ds_era5[era_lon_name].values, ds_era5[era_lat_name].values)
+            msl_abs = ds_era5["msl"].isel(valid_time=0 if "valid_time" in ds_era5["msl"].dims else 0).values
+            if mode == "Monthly anomaly":
+                clim_msl = _era5_monthly_climatology(month, "msl")
+                if clim_msl is not None:
+                    msl_abs = msl_abs - clim_msl[2]
+                contour_label = "MSLP anomaly (hPa)"
+                contour_levels = _nice_contour_levels(msl_abs / 100.0, symmetric=True, n_levels=7, percentile=90.0)
+            else:
+                contour_label = "MSLP (hPa)"
+                contour_levels = _nice_contour_levels(msl_abs / 100.0, symmetric=False, n_levels=7, percentile=95.0)
+            contour2d = msl_abs / 100.0
+            ds_era5.close()
 
-        p_sic = _geo_cartopy_plot(
+        p_map = _geo_cartopy_plot(
             _to_lon180(lon2d),
             lat2d,
-            sic_masked,
-            f"SIC {_month_name(month)} {year}",
-            "fraction",
+            plot_vals,
+            f"SIC{title_suffix} {_month_name(month)} {year}",
+            map_label,
             apply_lat_cutoff=True,
-            palette=PALETTE_SIC_CONC,
-            value_range=(0.05, 1.0),
-            mask_below=0.05,
-        )
-        p_anom = _geo_cartopy_plot(
-            _to_lon180(lon2d),
-            lat2d,
-            anom,
-            f"SIC anomaly {_month_name(month)} {year}",
-            "fraction",
-            apply_lat_cutoff=True,
-            palette=PALETTE_RED_BLUE,
-            symmetric=True,
+            palette=map_palette,
+            symmetric=map_symmetric,
+            value_range=map_value_range,
+            mask_below=map_mask_below,
+            contour2d=contour2d,
+            contour_lon2d=_to_lon180(contour_lon2d) if contour_lon2d is not None else None,
+            contour_lat2d=contour_lat2d,
+            contour_levels=contour_levels,
+            contour_label=contour_label,
+            anomaly_percentile=90.0 if mode == "Monthly anomaly" else 95.0,
         )
         ds.close()
-        return pn.Column(pn.Row(p_sic, p_anom))
+        return pn.Column(pn.Row(mode_w), pn.Row(p_map))
 
-    return pn.bind(_build, year=year_w, month=month_w)
+    return pn.bind(_build, year=year_w, month=month_w, mode=mode_w)
 
 
 def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
