@@ -1275,8 +1275,15 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
                         linestyles=linestyle,
                         transform=ccrs.PlateCarree(), zorder=6,
                     )
+                # On curvilinear projected grids, break contours at the dateline seam
+                # to prevent long artefact segments from wrapping across the map.
+                lon_wrap = np.mod(sic_lon2d, 360.0)
+                seam_jump = np.abs(np.diff(lon_wrap, axis=1)) > 180.0
+                field_seam_safe = field_plot.copy()
+                field_seam_safe[:, 1:][seam_jump] = np.nan
+                field_seam_safe[:, :-1][seam_jump] = np.nan
                 return ax.contour(
-                    np.mod(sic_lon2d, 360.0), sic_lat2d, field_plot,
+                    sic_lon2d, sic_lat2d, field_seam_safe,
                     levels=[0.15],
                     colors=[color], linewidths=lw,
                     linestyles=linestyle,
@@ -1290,7 +1297,7 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
             else:
                 # Two SIC contours only: climatology 15% and current month 15%.
                 if sic_clim is not None:
-                    _draw_sic_15(sic_clim, color="#FFD166", linestyle="dashed", lw=1.7)
+                    _draw_sic_15(sic_clim, color="#FFD166", linestyle="solid", lw=2.1)
                 if sic_current is not None:
                     _draw_sic_15(sic_current, color="white", linestyle="solid", lw=2.0)
         except Exception:
@@ -1334,7 +1341,7 @@ def _coupled_cartopy_plot(year: int, month: int, mode: str):
     if mode == "Absolute":
         note = "White contour: SIC ice edge (15%) | Black contours: MSLP (hPa)"
     else:
-        note = "White contour: SIC 15% current month | Yellow dashed: SIC 15% climatology | Black: MSLP anomaly (hPa)"
+        note = "White contour: SIC 15% current month | Yellow contour: SIC 15% climatology | Black: MSLP anomaly (hPa)"
     ax.text(
         0.01, 0.01, note,
         transform=ax.transAxes, fontsize=7.5, color="black",
