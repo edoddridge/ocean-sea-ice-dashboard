@@ -259,6 +259,8 @@ def _geo_cartopy_plot(
     mask_below: float | None = None,
     region_name: str | None = None,
     contour2d: np.ndarray | None = None,
+    contour_lon2d: np.ndarray | None = None,
+    contour_lat2d: np.ndarray | None = None,
     contour_levels: np.ndarray | None = None,
     contour_label: str | None = None,
     anomaly_percentile: float = 95.0,
@@ -308,10 +310,12 @@ def _geo_cartopy_plot(
     _zoom_to_data(ax, lon2d, lat2d, finite)
 
     if contour2d is not None:
+        clons = contour_lon2d if contour_lon2d is not None else lon2d
+        clats = contour_lat2d if contour_lat2d is not None else lat2d
         contour_vals = np.asarray(contour2d, dtype=float).copy()
-        contour_mask = np.isfinite(contour_vals) & np.isfinite(lon2d) & np.isfinite(lat2d)
+        contour_mask = np.isfinite(contour_vals) & np.isfinite(clons) & np.isfinite(clats)
         if apply_lat_cutoff:
-            contour_mask &= lat2d <= LAT_CUTOFF
+            contour_mask &= clats <= LAT_CUTOFF
         contour_vals[~contour_mask] = np.nan
 
         levels = contour_levels if contour_levels is not None else _nice_contour_levels(
@@ -324,15 +328,15 @@ def _geo_cartopy_plot(
             # Regular lat/lon grids can produce seam artefacts near +/-180.
             # Add a cyclic longitude point so contours close cleanly.
             is_rect_grid = (
-                lon2d.ndim == 2
-                and lat2d.ndim == 2
-                and np.allclose(lat2d, lat2d[:, [0]], equal_nan=True)
-                and np.allclose(lon2d, lon2d[[0], :], equal_nan=True)
+                clons.ndim == 2
+                and clats.ndim == 2
+                and np.allclose(clats, clats[:, [0]], equal_nan=True)
+                and np.allclose(clons, clons[[0], :], equal_nan=True)
             )
 
             if is_rect_grid:
-                lon1d = np.asarray(lon2d[0, :], dtype=float)
-                lat1d = np.asarray(lat2d[:, 0], dtype=float)
+                lon1d = np.asarray(clons[0, :], dtype=float)
+                lat1d = np.asarray(clats[:, 0], dtype=float)
 
                 lon_wrap = np.mod(lon1d, 360.0)
                 order = np.argsort(lon_wrap)
@@ -355,8 +359,8 @@ def _geo_cartopy_plot(
                 )
             else:
                 cs = ax.contour(
-                    lon2d,
-                    lat2d,
+                    clons,
+                    clats,
                     contour_vals,
                     levels=levels,
                     colors="black",
@@ -933,15 +937,62 @@ def _ocean_tab(year_w: pn.widgets.IntSlider, month_w: pn.widgets.IntSlider):
             label = "PSU"
             hov_palette = _sample_cmocean("haline")
 
+        # Ocean map anomaly mode follows the Hovmoller mode toggle.
+        map_vals = values.copy()
+        map_palette = None
+        map_symmetric = False
+        map_label = label
+        map_title_suffix = ""
+        if hov_mode == "Monthly anomaly":
+            clim_ocean = _oras5_surface_climatology(month, var)
+            if clim_ocean is not None:
+                map_vals = map_vals - clim_ocean[2]
+            map_palette = PALETTE_RED_BLUE
+            map_symmetric = True
+            map_label = f"{label} anomaly"
+            map_title_suffix = " anomaly"
+
+        # Build MSLP contour field from ERA5 on its native grid.
+        contour2d = None
+        contour_lon2d = None
+        contour_lat2d = None
+        contour_levels = None
+        contour_label = None
+        ds_era5 = _era5_open(year, month)
+        if ds_era5 is not None:
+            era_lat_name = "latitude" if "latitude" in ds_era5.coords else "lat"
+            era_lon_name = "longitude" if "longitude" in ds_era5.coords else "lon"
+            contour_lon2d, contour_lat2d = np.meshgrid(ds_era5[era_lon_name].values, ds_era5[era_lat_name].values)
+            msl_abs = ds_era5["msl"].isel(valid_time=0 if "valid_time" in ds_era5["msl"].dims else 0).values
+            if hov_mode == "Monthly anomaly":
+                clim_msl = _era5_monthly_climatology(month, "msl")
+                if clim_msl is not None:
+                    msl_abs = msl_abs - clim_msl[2]
+                contour_label = "MSLP anomaly (hPa)"
+                contour_levels = _nice_contour_levels(msl_abs / 100.0, symmetric=True, n_levels=7, percentile=90.0)
+            else:
+                contour_label = "MSLP (hPa)"
+                contour_levels = _nice_contour_levels(msl_abs / 100.0, symmetric=False, n_levels=7, percentile=95.0)
+            contour2d = msl_abs / 100.0
+            ds_era5.close()
+
         reg_mask = _regional_mask(lat2d, lon2d, region_name)
 
         p_map = _geo_cartopy_plot(
             _to_lon180(lon2d),
             lat2d,
-            values,
-            f"ORAS5 {var} surface {_month_name(month)} {year} ({region_name})",
-            label,
+            map_vals,
+            f"ORAS5 {var} surface{map_title_suffix} {_month_name(month)} {year} ({region_name})",
+            map_label,
+            palette=map_palette,
+            symmetric=map_symmetric,
             region_name=region_name,
+            contour2d=contour2d,
+            contour_lon2d=_to_lon180(contour_lon2d) if contour_lon2d is not None else None,
+            contour_lat2d=contour_lat2d,
+            contour_levels=contour_levels,
+            contour_label=contour_label,
+            anomaly_percentile=90.0 if hov_mode == "Monthly anomaly" else 95.0,
         )
 
         with warnings.catch_warnings():
